@@ -4,7 +4,7 @@
 
 #define IMMEDIATE_PAIRS 4096UL
 #define BATCH_SIZE 16
-#define BATCH_ROUNDS 64UL
+#define BATCH_ROUNDS 512UL
 #define RANDOM_OPERATIONS 8192UL
 #define FRAGMENT_PROBES 2048UL
 #define FRAGMENT_BLOCK_SIZE 256L
@@ -480,7 +480,8 @@ static int report_maximum_live_blocks(void)
                "held: %ld bytes\n",
                allocation_result, largest_while_allocated);
     }
-    printf("  timed Mfree failures: %lu; cleanup failures: %lu\n",
+    printf("  Mfree failures while releasing blocks: %lu; "
+           "retry failures: %lu\n",
            free_failures, cleanup_failures);
     return cleanup_failures == 0;
 }
