@@ -1,8 +1,8 @@
 # TOSter
 
-**Putting TOS under heat.** TOSter is an Atari ST benchmark app. The initial
-scope is the toolchain and a small C program; benchmark implementations come
-next.
+**Putting TOS under heat.** TOSter is an Atari ST benchmarking application
+written in C. The current build runs GEMDOS `Malloc`/`Mfree` benchmarks; the
+other subsystem benchmarks in the goals table are planned.
 
 API references, source notes, and compatibility caveats are collected in
 [docs/reference](docs/reference/README.md).
@@ -52,6 +52,7 @@ mise install
 mise run toolchain:build
 mise run neost:build
 mise run build
+mise run st-image
 ```
 
 This produces `build/toster.prg`, an Atari 68000 GEMDOS program. The toolchain
@@ -59,12 +60,23 @@ is GCC 15.2 for `m68k-atari-mintelf`, MiNTLib/GEM libraries, binutils, and vasm;
 NeoST 0.6.5 is packaged with EmuTOS ROMs for headless emulator work. NeoST's
 EmuTOS image is not an Atari TOS ROM.
 
+`mise run st-image` creates `build/toster.st`, a 720 KiB FAT12 floppy image
+with `TOSTER.PRG` in the root directory. It is a data disk, not a bootable TOS
+system disk.
+
 `mise run build` mounts the checkout into Podman and runs Make. Use
 `mise run atari -- COMMAND` to run any command in the toolchain container;
 `mise run clean` removes generated files. `mise run neost:version` checks the
 container's NeoST runner.
 
-The initial C executable is only a build smoke target. It does not yet execute
-benchmarks or launch in the emulator. Keep benchmark code in C and add a real
-machine/emulator harness as its measurement and timing requirements are
-implemented.
+The first benchmark exercises GEMDOS `Malloc`/`Mfree`: immediate pairs,
+batch allocation with FIFO/LIFO freeing, deterministic randomized operations,
+increasing fragmentation, largest free block after fragmentation, and maximum
+simultaneous allocations. It reports aggregate timings using TOS's `_hz_200`
+counter (200 Hz, 5 ms/tick), read through `Supexec` in supervisor mode;
+individual calls are below that timer's resolution.
+The batch and fragmentation cases hold at most 16 blocks at a time to limit
+pressure on older TOS memory-descriptor pools. The maximum-live-block scenario
+is capped at 4096 allocations; a lower observed limit can reflect descriptor
+capacity as well as available RAM.
+The report waits for one key via GEMDOS `Cnecin` before returning to the desktop.

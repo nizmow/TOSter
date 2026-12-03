@@ -17,7 +17,7 @@ RUN mkdir -p /neost \
     && test -f squashfs-root/usr/roms/etos192us.img
 FROM ${TOOLCHAIN_IMAGE}
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends python3 mtools \
+    && apt-get install -y --no-install-recommends python3 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=neost-fetch /neost/squashfs-root/usr/bin/neost-headless /opt/neost/usr/bin/neost-headless
 COPY --from=neost-fetch /neost/squashfs-root/usr/roms/etos192fr.img /neost/squashfs-root/usr/roms/etos192us.img /neost/squashfs-root/usr/roms/etos256fr.img /neost/squashfs-root/usr/roms/etos256us.img /opt/neost/usr/roms/

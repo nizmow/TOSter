@@ -21,6 +21,9 @@ run = "podman build -t localhost/toster-neost:0.6.5 --build-arg TOOLCHAIN_IMAGE=
 [tasks.build]
 description = "Compile the TOSter program to build/toster.prg"
 run = "scripts/atari-container run make"
+[tasks."st-image"]
+description = "Create a 720 KiB FAT12 Atari ST disk image"
+run = "scripts/atari-container run make st-image"
 [tasks.atari]
 description = "Run a command in the Atari toolchain container"
 raw = true

@@ -31,7 +31,7 @@ RUN apt-get update \
         binutils-m68k-atari-mintelf mintlib-m68k-atari-mintelf \
         fdlibm-m68k-atari-mintelf gemlib-m68k-atari-mintelf \
         mintbin-m68k-atari-mintelf libstdc++6 zlib1g libzstd1 \
-        make file zip unzip python3-minimal \
+        make file zip unzip python3-minimal mtools \
     && rm -rf /var/lib/apt/lists/*
 
 ARG GCC15_URL=https://tho-otto.m68k.eu/download/mint/gcc-15.2.0-mintelf-20250810-bin-linux64.tar.xz
