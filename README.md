@@ -72,6 +72,10 @@ container's NeoST runner.
 GitHub Actions runs the benchmark on pushes and pull requests and uploads a
 14-day artifact containing the PRG, `.st` image, ZIP, and NeoST console log.
 
+Pushing a `v*` tag also publishes a GitHub Release with `toster.zip` and
+`toster.st` attached; release assets are not limited by workflow-artifact
+retention.
+
 The first benchmark exercises GEMDOS `Malloc`/`Mfree`: immediate pairs,
 batch allocation with FIFO/LIFO freeing, deterministic randomized operations,
 increasing fragmentation, largest free block after fragmentation, and maximum
