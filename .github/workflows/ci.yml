@@ -1,0 +1,57 @@
+name: Atari build and test
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends podman
+
+      - name: Build Atari toolchain container
+        run: scripts/atari-container build
+
+      - name: Build NeoST container
+        run: scripts/neost-container build
+
+      - name: Build program and ST disk image
+        run: |
+          scripts/atari-container run make all st-image
+          scripts/atari-container run sh -lc 'rm -f build/toster.zip && zip -j build/toster.zip build/toster.prg build/toster.st'
+
+      - name: Run memory benchmarks in NeoST
+        run: >-
+          scripts/neost-container run neost-headless
+          --machine st --mem 512k --frames 12000 --keys-at 10000 ' '
+          --gemdos build --auto 'C:\TOSTER.PRG'
+          --console-log build/neost-console.log --no-disk
+          /opt/neost/usr/roms/etos192us.img
+
+      - name: Test benchmark log checker
+        run: bash scripts/test-neost-log-checker
+
+      - name: Check benchmark results
+        run: bash scripts/check-neost-log build/neost-console.log
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: toster-${{ github.sha }}
+          path: |
+            build/toster.prg
+            build/toster.st
+            build/toster.zip
+            build/neost-console.log
+          if-no-files-found: error
+          retention-days: 14

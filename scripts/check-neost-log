@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+log="${1:-build/neost-console.log}"
+
+fail()
+{
+    printf '%s\n' "$1" >&2
+    if [[ -r "$log" ]]; then
+        cat "$log" >&2
+    fi
+    exit 1
+}
+
+if [[ ! -r "$log" ]]; then
+    fail "Cannot read benchmark log: $log"
+fi
+
+required=(
+    'GEMDOS version: 0.20'
+    'Immediate Malloc(32)/Mfree pairs:'
+    'FIFO allocation:'
+    'FIFO freeing:'
+    'LIFO allocation:'
+    'LIFO freeing:'
+    'Deterministic randomized Malloc/Mfree:'
+    'Fragmented heap (0 holes):'
+    'Fragmented heap (2 holes):'
+    'Fragmented heap (4 holes):'
+    'Fragmented heap (8 holes):'
+    'Largest free block before holes:'
+    'Maximum simultaneously allocated minimum-size blocks:'
+    'Mfree failures while releasing blocks: 0; retry failures: 0'
+    'Heap restored to starting largest block: yes'
+    'Returning to desktop.'
+)
+for marker in "${required[@]}"; do
+    grep -Fq "$marker" "$log" || fail "Missing benchmark output: $marker"
+done
+
+if ! grep -Eq '^Maximum simultaneously allocated minimum-size blocks: [1-9][0-9]*[[:space:]]*$' "$log"; then
+    fail 'Maximum-live-block test did not allocate any blocks'
+fi
+if ! grep -Eq '^Fragmented heap \(8 holes\): .*2048 pair attempts' "$log"; then
+    fail '8-hole fragmentation probes did not complete'
+fi
+
+for order in FIFO LIFO; do
+    grep -Eq "^${order} allocation: .*8192 call attempts" "$log" ||
+        fail "Missing ${order} allocation timing"
+    grep -Eq "^${order} freeing: .*8192 call attempts" "$log" ||
+        fail "Missing ${order} freeing timing"
+done
+
+if grep -Eq 'setup stopped|skipped probes|query failed|Stopping remaining tests|allocation failures: [1-9][0-9]*|Mfree failures: [1-9][0-9]*|Mfree failures while releasing blocks: [1-9][0-9]*|timed Mfree failures: [1-9][0-9]*|cleanup failures: [1-9][0-9]*|retry failures: [1-9][0-9]*|hole-free failures: [1-9][0-9]*' "$log"; then
+    fail 'Benchmark log reports an allocation, query, or cleanup failure'
+fi
+
+printf 'Benchmark log passed: %s\n' "$log"
