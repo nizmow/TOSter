@@ -52,12 +52,17 @@ mise install
 mise run toolchain:build
 mise run neost:build
 mise run build
+mise run st-image
 ```
 
 This produces `build/toster.prg`, an Atari 68000 GEMDOS program. The toolchain
 is GCC 15.2 for `m68k-atari-mintelf`, MiNTLib/GEM libraries, binutils, and vasm;
 NeoST 0.6.5 is packaged with EmuTOS ROMs for headless emulator work. NeoST's
 EmuTOS image is not an Atari TOS ROM.
+
+`mise run st-image` creates `build/toster.st`, a 720 KiB FAT12 floppy image
+with `TOSTER.PRG` in the root directory. It is a data disk, not a bootable TOS
+system disk.
 
 `mise run build` mounts the checkout into Podman and runs Make. Use
 `mise run atari -- COMMAND` to run any command in the toolchain container;
