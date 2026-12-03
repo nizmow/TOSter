@@ -7,48 +7,10 @@ other subsystem benchmarks in the goals table are planned.
 API references, source notes, and compatibility caveats are collected in
 [docs/reference](docs/reference/README.md).
 
-## Benchmark checklist
+## Benchmark documentation
 
-### GEMDOS memory
-
-- [x] `Malloc`, `Mfree` — Allocation/deallocation latency and
-  fragmentation/coalescing. Covered scenarios: immediate pairs, FIFO/LIFO
-  batches, deterministic random operations, increasing fragmentation, largest
-  block after fragmentation, and maximum live allocations.
-- [ ] `Mxalloc` — ST-RAM versus TT-RAM allocation.
-- [ ] `Mshrink` — Block resizing.
-- [ ] `Malloc(-1)` — Timed free-list traversal.
-
-### GEMDOS filesystem
-
-- [ ] `Fopen`, `Fclose` — File opening overhead.
-- [ ] `Fcreate`, `Fdelete` — Small-file creation/deletion.
-- [ ] `Fread`, `Fwrite` — Sequential and random I/O.
-- [ ] `Fseek` — Seeking within large files.
-- [ ] `Fsfirst`, `Fsnext` — Directory enumeration.
-- [ ] `Dcreate`, `Ddelete` — Directory operations.
-
-### GEMDOS process and syscall
-
-- [ ] `Pexec` — Process loading and execution.
-- [ ] `Sversion` — Basic trap dispatch overhead.
-
-### BIOS and XBIOS
-
-- [ ] BIOS `Rwabs` — Sector throughput.
-- [ ] XBIOS `Physbase`, `Getrez` — Basic trap dispatch overhead.
-
-### VDI
-
-- [ ] `vro_cpyfm` — Screen-to-screen and RAM-to-screen copying.
-- [ ] `v_gtext`, `v_pline`, `vr_recfl` — Drawing primitives.
-- [ ] `vq_extnd` — Non-rendering call overhead.
-
-### AES
-
-- [ ] `wind_create`, `wind_delete` — Window management.
-- [ ] `objc_draw` — Object tree rendering.
-- [ ] `appl_find` — Application lookup.
+See [docs/benchmarks.md](docs/benchmarks.md) for the checklist, benchmark
+descriptions, implementation status, and measurement notes.
 
 ## Development setup
 
@@ -84,18 +46,3 @@ Pushing a `v*` tag also publishes a GitHub Release with `toster.zip` and
 `toster.st` attached; release assets are not limited by workflow-artifact
 retention.
 
-The first benchmark exercises GEMDOS `Malloc`/`Mfree`: immediate pairs,
-batch allocation with FIFO/LIFO freeing, deterministic randomized operations,
-increasing fragmentation, largest free block after fragmentation, and maximum
-simultaneous allocations. It reports aggregate timings using TOS's `_hz_200`
-counter (200 Hz, 5 ms/tick), read through `Supexec` in supervisor mode;
-individual calls are below that timer's resolution.
-
-FIFO/LIFO measurements include per-round `Supexec` clock-read overhead; compare
-those orders with each other rather than directly against the immediate-pair
-rate, which times the full loop with only two clock reads.
-The batch and fragmentation cases hold at most 16 blocks at a time to limit
-pressure on older TOS memory-descriptor pools. The maximum-live-block scenario
-is capped at 4096 allocations; a lower observed limit can reflect descriptor
-capacity as well as available RAM.
-The report waits for one key via GEMDOS `Cnecin` before returning to the desktop.
