@@ -22,8 +22,12 @@ memory can be reused by later allocations.
 
 ### `Malloc(-1)` — Free-list traversal
 
-Returns the largest available block. Timing the query across different heap
-states shows the cost of traversing the free list.
+Returns the largest available free block without allocating memory. For each
+fragmentation level (0, 2, 4, and 8 non-adjacent 256-byte holes carved out of a
+16-block batch, leaving the final block allocated as a fence against tail
+coalescing), TOSter times a tight loop of 4096 `Malloc(-1)` calls using a single
+`_hz_200` start/end pair and reports the observed largest block size and
+per-call rate.
 
 ### `Malloc`, `Mfree` — Fragmentation and coalescing
 

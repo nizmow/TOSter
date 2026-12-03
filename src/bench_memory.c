@@ -14,6 +14,12 @@
 #define RANDOM_OPERATIONS 8192UL
 #define FRAGMENT_PROBES 2048UL
 #define FRAGMENT_BLOCK_SIZE 256L
+/*
+ * Number of Malloc(-1L) calls timed per heap-fragmentation level.
+ * The "UL" suffix marks an unsigned 32-bit integer literal so loop counters
+ * do not overflow on 68000 toolchains where plain "int" can be 16 bits.
+ */
+#define MALLOC_QUERY_CALLS 4096UL
 #define MAX_LIVE_BLOCKS 4096UL
 
 static void *batch[BATCH_SIZE];
@@ -347,6 +353,184 @@ static int benchmark_fragmented_heap(void)
     return 1;
 }
 
+/*
+ * Measure how fast GEMDOS answers Malloc(-1L) as the free list grows.
+ *
+ * In Atari TOS / GEMDOS, passing -1L (all bits set as a 32-bit signed long)
+ * to Malloc() does NOT allocate memory. Instead, it asks the kernel for the
+ * byte size of the largest single contiguous free block currently available.
+ * Internally, GEMDOS tracks free regions in a linked list of Memory
+ * Descriptors (MDs), so answering Malloc(-1L) requires walking that list.
+ *
+ * To vary the free-list length without exhausting the fixed MD pools of older
+ * TOS versions, we allocate BATCH_SIZE (16) small blocks and then free evenly
+ * spaced blocks to punch 0, 2, 4, or 8 non-adjacent "holes". Because live
+ * blocks remain between each hole—and the last block (index 15) is never freed
+ * during the test—GEMDOS cannot merge (coalesce) the holes together or into
+ * the main remaining free pool, guaranteeing distinct free-list entries.
+ */
+static int benchmark_malloc_query(void)
+{
+    /*
+     * "static const" keeps this read-only table in static storage instead of
+     * rebuilding it on the stack every call. Each value divides BATCH_SIZE
+     * (16) evenly so we can space holes uniformly across the batch.
+     */
+    static const unsigned int hole_counts[] = { 0, 2, 4, 8 };
+    unsigned int level;
+
+    /*
+     * sizeof(hole_counts) / sizeof(hole_counts[0]) is a standard C idiom that
+     * computes the number of elements in a fixed-size array at compile time.
+     */
+    for (level = 0; level < sizeof(hole_counts) / sizeof(hole_counts[0]);
+         ++level) {
+        unsigned int i;
+        unsigned int allocated = 0;
+        unsigned int holes = 0;
+        /*
+         * When hole_counts[level] is 0 we will not free any blocks, so stride
+         * is set to 1 only to avoid dividing by zero. For 2, 4, and 8 holes
+         * across 16 blocks, stride becomes 8, 4, and 2 respectively.
+         */
+        unsigned int stride = hole_counts[level] == 0
+            ? 1U
+            : BATCH_SIZE / hole_counts[level];
+        unsigned long attempts = 0;
+        unsigned long queries = 0;
+        unsigned long query_failures = 0;
+        unsigned long hole_free_failures = 0;
+        unsigned long cleanup_failures = 0;
+        long last_largest = 0;
+        long last_error = 0;
+        int have_largest = 0;
+        int setup_failed = 0;
+
+        /* Step 1: Allocate a contiguous-ish row of 16 small blocks. */
+        for (i = 0; i < BATCH_SIZE; ++i) {
+            long address = Malloc(FRAGMENT_BLOCK_SIZE);
+
+            /*
+             * GEMDOS Malloc() returns a positive 32-bit address on success,
+             * 0 when out of memory, or a negative error code on failure.
+             */
+            if (address <= 0) {
+                setup_failed = 1;
+                break;
+            }
+            batch[i] = (void *)address;
+            ++allocated;
+        }
+
+        if (setup_failed) {
+            /* Always release any blocks we managed to allocate before leaving. */
+            cleanup_failures = release_batch(allocated);
+            output_printf("Malloc(-1) query (%u holes): setup stopped after "
+                          "%u/%u blocks; cleanup failures: %lu",
+                          hole_counts[level], allocated, BATCH_SIZE,
+                          cleanup_failures);
+            if (cleanup_failures != 0) {
+                return 0;
+            }
+            break;
+        }
+
+        /*
+         * Step 2: Free every stride-th block to create isolated holes.
+         * Since 15 is odd, batch[15] stays allocated in every level and acts
+         * as a fence between the last hole and the rest of free RAM.
+         */
+        for (i = 0; i < allocated && holes < hole_counts[level]; ++i) {
+            if (i % stride == 0) {
+                if (Mfree(batch[i]) == 0) {
+                    batch[i] = NULL;
+                    ++holes;
+                } else {
+                    ++hole_free_failures;
+                }
+            }
+        }
+
+        /*
+         * Step 3: Time a tight loop of Malloc(-1L) queries.
+         * TOS's _hz_200 system clock only ticks every 5 ms (200 Hz), which is
+         * far coarser than one GEMDOS trap. Reading the clock once before and
+         * once after thousands of queries avoids per-call Supexec() overhead
+         * and yields a measurable total tick count.
+         */
+        if (hole_free_failures == 0) {
+            unsigned long call;
+            uint32_t start = timing_read_hz_200();
+
+            for (call = 0; call < MALLOC_QUERY_CALLS; ++call) {
+                long largest;
+
+                ++attempts;
+                largest = Malloc(-1L);
+                /*
+                 * For Malloc(-1L), any non-negative value is the largest free
+                 * block size in bytes (0 is valid if RAM is completely full);
+                 * only negative values indicate a GEMDOS error code.
+                 */
+                if (largest < 0) {
+                    ++query_failures;
+                    last_error = largest;
+                    break;
+                }
+                last_largest = largest;
+                have_largest = 1;
+                ++queries;
+            }
+            {
+                uint32_t ticks =
+                    timing_elapsed_ticks(start, timing_read_hz_200());
+                char label[48];
+
+                snprintf(label, sizeof(label), "Malloc(-1) query (%u holes)",
+                         holes);
+                timing_report_rate(label, ticks, attempts,
+                                   "call attempts", "call");
+            }
+        } else {
+            output_printf("Malloc(-1) query (%u holes): skipped queries after "
+                          "%lu hole-free failure(s)",
+                          holes, hole_free_failures);
+        }
+
+        /* Step 4: Release all remaining blocks so the heap returns to normal. */
+        cleanup_failures = release_batch(allocated);
+        if (have_largest) {
+            output_printf("  completed queries: %lu; largest free block: "
+                          "%ld bytes; query failures: %lu; "
+                          "hole-free failures: %lu; cleanup failures: %lu",
+                          queries, last_largest, query_failures,
+                          hole_free_failures, cleanup_failures);
+        } else if (query_failures != 0) {
+            output_printf("  completed queries: %lu; largest free block: "
+                          "query failed (%ld); query failures: %lu; "
+                          "hole-free failures: %lu; cleanup failures: %lu",
+                          queries, last_error, query_failures,
+                          hole_free_failures, cleanup_failures);
+        } else {
+            output_printf("  completed queries: %lu; largest free block: "
+                          "unavailable; query failures: %lu; "
+                          "hole-free failures: %lu; cleanup failures: %lu",
+                          queries, query_failures, hole_free_failures,
+                          cleanup_failures);
+        }
+
+        /*
+         * Returning 0 tells bench_memory_run() to halt further tests if we
+         * could not clean up, preventing leaked blocks from skewing later runs.
+         */
+        if (cleanup_failures != 0) {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
 static int report_largest_block_after_fragmentation(long starting_largest)
 {
     unsigned int i;
@@ -531,6 +715,14 @@ int bench_memory_run(void)
     if (safe_to_continue) {
         output_puts("Running increasingly fragmented heaps...");
         safe_to_continue = benchmark_fragmented_heap();
+    }
+    if (safe_to_continue) {
+        /*
+         * Time GEMDOS free-list queries (Malloc(-1L)) across 0, 2, 4, and 8
+         * non-adjacent holes right after the fragmentation probe benchmark.
+         */
+        output_puts("Running Malloc(-1) free-list traversal queries...");
+        safe_to_continue = benchmark_malloc_query();
     }
     if (safe_to_continue) {
         safe_to_continue =

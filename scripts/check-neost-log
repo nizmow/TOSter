@@ -28,6 +28,10 @@ required=(
     'Fragmented heap (2 holes):'
     'Fragmented heap (4 holes):'
     'Fragmented heap (8 holes):'
+    'Malloc(-1) query (0 holes):'
+    'Malloc(-1) query (2 holes):'
+    'Malloc(-1) query (4 holes):'
+    'Malloc(-1) query (8 holes):'
     'Largest free block before holes:'
     'Maximum simultaneously allocated minimum-size blocks:'
     'Mfree failures while releasing blocks: 0; retry failures: 0'
@@ -44,6 +48,11 @@ fi
 if ! grep -Eq '^Fragmented heap \(8 holes\): .*2048 pair attempts' "$log"; then
     fail '8-hole fragmentation probes did not complete'
 fi
+for holes in 0 2 4 8; do
+    if ! grep -Eq "^Malloc\\(-1\\) query \\(${holes} holes\\): .*4096 call attempts" "$log"; then
+        fail "${holes}-hole Malloc(-1) queries did not complete"
+    fi
+done
 
 for order in FIFO LIFO; do
     grep -Eq "^${order} allocation: .*8192 call attempts" "$log" ||
@@ -52,7 +61,7 @@ for order in FIFO LIFO; do
         fail "Missing ${order} freeing timing"
 done
 
-if grep -Eq 'setup stopped|skipped probes|query failed|Stopping remaining tests|allocation failures: [1-9][0-9]*|Mfree failures: [1-9][0-9]*|Mfree failures while releasing blocks: [1-9][0-9]*|timed Mfree failures: [1-9][0-9]*|cleanup failures: [1-9][0-9]*|retry failures: [1-9][0-9]*|hole-free failures: [1-9][0-9]*' "$log"; then
+if grep -Eq 'setup stopped|skipped probes|skipped queries|query failed|Stopping remaining tests|allocation failures: [1-9][0-9]*|query failures: [1-9][0-9]*|Mfree failures: [1-9][0-9]*|Mfree failures while releasing blocks: [1-9][0-9]*|timed Mfree failures: [1-9][0-9]*|cleanup failures: [1-9][0-9]*|retry failures: [1-9][0-9]*|hole-free failures: [1-9][0-9]*' "$log"; then
     fail 'Benchmark log reports an allocation, query, or cleanup failure'
 fi
 
