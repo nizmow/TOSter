@@ -64,7 +64,10 @@ EmuTOS image is not an Atari TOS ROM.
 `mise run clean` removes generated files. `mise run neost:version` checks the
 container's NeoST runner.
 
-The initial C executable is only a build smoke target. It does not yet execute
-benchmarks or launch in the emulator. Keep benchmark code in C and add a real
-machine/emulator harness as its measurement and timing requirements are
-implemented.
+The first benchmark exercises GEMDOS `Malloc`/`Mfree`: immediate pairs,
+batch allocation with FIFO/LIFO freeing, deterministic randomized operations,
+increasing fragmentation, largest free block after fragmentation, and maximum
+simultaneous allocations. It reports aggregate timings using TOS's `_hz_200`
+counter (200 Hz, 5 ms/tick), read through `Supexec` in supervisor mode;
+individual calls are below that timer's resolution.
+The text output pauses for a key before returning to the desktop.
