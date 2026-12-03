@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+image="${ATARI_TOOLCHAIN_IMAGE:-localhost/toster-atari-toolchain:latest}"
+inside="${ATARI_TOOLCHAIN_CONTAINER:-0}"
+
+case "${1:-}" in
+    build)
+        shift
+        if [[ "$inside" == 1 ]]; then
+            printf '%s: build this image on the host\n' "$0" >&2
+            exit 2
+        fi
+        exec podman build -t "$image" -f "$root/Containerfile.atari" "$@" "$root"
+        ;;
+    shell)
+        shift
+        set -- bash "$@"
+        ;;
+    run)
+        shift
+        if (( $# == 0 )); then
+            printf 'Usage: %s run COMMAND [ARGS...]\n' "$0" >&2
+            exit 2
+        fi
+        ;;
+    *)
+        printf 'Usage: %s {build [OPTIONS...]|shell [BASH_ARGS...]|run COMMAND [ARGS...]}\n' "$0" >&2
+        exit 2
+        ;;
+esac
+
+if [[ "$inside" == 1 ]]; then
+    cd "$root"
+    exec "$@"
+fi
+
+terminal=(-i)
+if [[ -t 0 && -t 1 ]]; then
+    terminal+=(-t)
+fi
+exec podman run --rm --network=none --userns=keep-id "${terminal[@]}" \
+    -v "$root:/work" -w /work "$image" "$@"

@@ -1,0 +1,31 @@
+# Headless NeoST runner layered on the pinned Atari cross-toolchain.
+ARG TOOLCHAIN_IMAGE=localhost/toster-atari-toolchain:latest
+FROM docker.io/library/debian:trixie-slim AS neost-fetch
+ARG NEOST_URL=https://github.com/habib256/neost/releases/download/0.6.5/NeoST-0.6.5-x86_64.AppImage
+ARG NEOST_SHA256=a37c54c65ef882be8ed8cb1f75f87b548692d53bad13849b6244f0e8a24d3af8
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+RUN mkdir -p /neost \
+    && cd /neost \
+    && curl -fsSL "$NEOST_URL" -o NeoST.AppImage \
+    && echo "$NEOST_SHA256  NeoST.AppImage" | sha256sum -c - \
+    && chmod +x NeoST.AppImage \
+    && ./NeoST.AppImage --appimage-extract > /dev/null \
+    && rm -f NeoST.AppImage \
+    && test -x squashfs-root/usr/bin/neost-headless \
+    && test -f squashfs-root/usr/roms/etos192us.img
+FROM ${TOOLCHAIN_IMAGE}
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 mtools \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=neost-fetch /neost/squashfs-root/usr/bin/neost-headless /opt/neost/usr/bin/neost-headless
+COPY --from=neost-fetch /neost/squashfs-root/usr/roms/etos192fr.img /neost/squashfs-root/usr/roms/etos192us.img /neost/squashfs-root/usr/roms/etos256fr.img /neost/squashfs-root/usr/roms/etos256us.img /opt/neost/usr/roms/
+COPY --from=neost-fetch /neost/squashfs-root/usr/licenses/ /opt/neost/usr/licenses/
+ENV PATH="/opt/neost/usr/bin:${PATH}"
+RUN test -x /opt/neost/usr/bin/neost-headless \
+    && test -f /opt/neost/usr/roms/etos192us.img \
+    && test "${ATARI_TOOLCHAIN_CONTAINER:-}" = 1 \
+    && neost-headless --version \
+    && python3 -c 'import unittest' \
+    && command -v mcopy > /dev/null

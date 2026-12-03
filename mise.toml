@@ -1,0 +1,35 @@
+[tools]
+python = "3.13.7"
+
+[tools."github:habib256/neost"]
+version = "0.6.5"
+os = ["linux/x64"]
+asset_pattern = "NeoST-0.6.5-x86_64.AppImage"
+checksum = "sha256:a37c54c65ef882be8ed8cb1f75f87b548692d53bad13849b6244f0e8a24d3af8"
+format = "raw"
+bin_path = "squashfs-root/usr/bin"
+postinstall = 'cd "$MISE_TOOL_INSTALL_PATH" && "./squashfs-root/usr/bin/NeoST-$MISE_TOOL_VERSION-x86_64.AppImage" --appimage-extract > /dev/null'
+
+[tasks."toolchain:build"]
+description = "Build the Atari 68k C toolchain container"
+run = "podman build -t localhost/toster-atari-toolchain:latest -f Containerfile.atari ."
+
+[tasks."neost:build"]
+description = "Build the headless NeoST runtime container"
+run = "podman build -t localhost/toster-neost:0.6.5 --build-arg TOOLCHAIN_IMAGE=localhost/toster-atari-toolchain:latest -f Containerfile.neost ."
+
+[tasks.build]
+description = "Compile the TOSter program to build/toster.prg"
+run = "scripts/atari-container run make"
+[tasks.atari]
+description = "Run a command in the Atari toolchain container"
+raw = true
+run = "scripts/atari-container run"
+
+[tasks.clean]
+description = "Remove generated build files"
+run = "make clean"
+
+[tasks."neost:version"]
+description = "Print the NeoST headless runner version"
+run = "scripts/neost-container run neost-headless --version"

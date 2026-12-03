@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+image="${ATARI_NEOST_IMAGE:-localhost/toster-neost:0.6.5}"
+toolchain="${ATARI_TOOLCHAIN_IMAGE:-localhost/toster-atari-toolchain:latest}"
+
+case "${1:-}" in
+    build)
+        shift
+        if [[ "${ATARI_TOOLCHAIN_CONTAINER:-0}" == 1 ]]; then
+            printf '%s: build this image on the host\n' "$0" >&2
+            exit 2
+        fi
+        exec podman build -t "$image" --build-arg "TOOLCHAIN_IMAGE=$toolchain" \
+            -f "$root/Containerfile.neost" "$@" "$root"
+        ;;
+    run)
+        shift
+        if (( $# == 0 )); then
+            printf 'Usage: %s {build|run COMMAND [ARGS...]}\n' "$0" >&2
+            exit 2
+        fi
+        ATARI_TOOLCHAIN_IMAGE="$image" exec "$root/scripts/atari-container" run "$@"
+        ;;
+    *)
+        printf 'Usage: %s {build [OPTIONS...]|run COMMAND [ARGS...]}\n' "$0" >&2
+        exit 2
+        ;;
+esac

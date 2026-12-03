@@ -1,0 +1,53 @@
+# Build the pinned 68k Atari/MiNT C toolchain used by ../AKM.
+ARG VASM_URL=https://codeload.github.com/StarWolf3000/vasm-mirror/tar.gz/a13e7e728a3dd5a9ba468bf479119e0bc23e70fd
+ARG VASM_SHA256=ac4439a853a884762f65f6dbba317d72beb7abdc243e6a4f5e02f99622c92ade
+
+FROM docker.io/library/debian:trixie-slim AS vasm-build
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev make \
+    && rm -rf /var/lib/apt/lists/*
+ARG VASM_URL
+ARG VASM_SHA256
+RUN curl -fsSL "$VASM_URL" -o /tmp/vasm.tar.gz \
+    && echo "$VASM_SHA256  /tmp/vasm.tar.gz" | sha256sum -c - \
+    && mkdir -p /usr/src/vasm \
+    && tar -xzf /tmp/vasm.tar.gz -C /usr/src/vasm --strip-components=1 \
+    && rm -f /tmp/vasm.tar.gz \
+    && mkdir -p /usr/src/vasm/obj \
+    && make -C /usr/src/vasm CPU=m68k SYNTAX=mot \
+    && install -m 0755 /usr/src/vasm/vasmm68k_mot /usr/local/bin/vasmm68k_mot \
+    && install -m 0755 /usr/src/vasm/vobjdump /usr/local/bin/vobjdump
+
+FROM docker.io/library/debian:trixie-slim
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
+    && curl -fsSL http://vincent.riviere.free.fr/apt/vincent-riviere-apt.gpg \
+        -o /usr/share/keyrings/vincent-riviere-apt.gpg \
+    && printf '%s\n' \
+        'deb [signed-by=/usr/share/keyrings/vincent-riviere-apt.gpg] http://vincent.riviere.free.fr/apt/ trixie contrib' \
+        > /etc/apt/sources.list.d/mintelf.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        binutils-m68k-atari-mintelf mintlib-m68k-atari-mintelf \
+        fdlibm-m68k-atari-mintelf gemlib-m68k-atari-mintelf \
+        mintbin-m68k-atari-mintelf libstdc++6 zlib1g libzstd1 \
+        make file zip unzip python3-minimal \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG GCC15_URL=https://tho-otto.m68k.eu/download/mint/gcc-15.2.0-mintelf-20250810-bin-linux64.tar.xz
+ARG GCC15_SHA256=1f86cc5caa9a5b2429b253bd2218bdf82973ef772260b1e692e19010b1ea6c34
+RUN curl -fsSL "$GCC15_URL" -o /tmp/gcc15.tar.xz \
+    && echo "$GCC15_SHA256  /tmp/gcc15.tar.xz" | sha256sum -c - \
+    && tar -xJf /tmp/gcc15.tar.xz -C / --no-same-owner \
+    && rm -f /tmp/gcc15.tar.xz \
+    && find /usr/m68k-atari-mintelf/include -mindepth 1 -maxdepth 1 ! -name c++ \
+        -exec ln -s {} /usr/m68k-atari-mintelf/sys-root/usr/include/ \; \
+    && test -x /usr/bin/m68k-atari-mintelf-gcc \
+    && test -x /usr/m68k-atari-mintelf/bin/as \
+    && test -x /usr/m68k-atari-mintelf/bin/ld \
+    && test -f /usr/m68k-atari-mintelf/sys-root/usr/include/stdio.h
+COPY --from=vasm-build /usr/local/bin/vasmm68k_mot /usr/local/bin/vasmm68k_mot
+COPY --from=vasm-build /usr/local/bin/vobjdump /usr/local/bin/vobjdump
+WORKDIR /work
+ENV ATARI_TOOLCHAIN_CONTAINER=1
+CMD ["/bin/bash"]
