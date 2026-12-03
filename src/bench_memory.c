@@ -15,11 +15,34 @@
 #define FRAGMENT_PROBES 2048UL
 #define FRAGMENT_BLOCK_SIZE 256L
 /*
- * Number of Malloc(-1L) calls timed per heap-fragmentation level.
+ * Number of Malloc(-1L) calls timed at each hole count.
  * The "UL" suffix marks an unsigned 32-bit integer literal so loop counters
  * do not overflow on 68000 toolchains where plain "int" can be 16 bits.
  */
 #define MALLOC_QUERY_CALLS 4096UL
+/*
+ * Maximum holes punched in the Malloc(-1) benchmark. Keeping a live fence
+ * block on BOTH sides of every hole requires (2 * holes + 1) contiguous
+ * blocks: 6 fenced holes need 13 blocks, leaving 3 blocks of slack inside
+ * BATCH_SIZE (16) in case early allocations land in pre-existing small holes.
+ */
+#define MALLOC_QUERY_MAX_HOLES 6U
+#define MALLOC_QUERY_MIN_RUN (2U * MALLOC_QUERY_MAX_HOLES + 1U)
+/*
+ * Atari ST system variable _p_cookies sits at address 0x5a0 in protected low
+ * RAM. It points to the "cookie jar": a table of 4-character ASCII tags used
+ * by TOS extensions and alternative kernels to advertise themselves.
+ */
+#define COOKIE_JAR_PTR_ADDR 0x5a0UL
+#define COOKIE_MAGX 0x4d616758UL /* "MagX" in big-endian ASCII (MagiC OS) */
+#define COOKIE_MINT 0x4d694e54UL /* "MiNT" in big-endian ASCII (FreeMiNT) */
+#define COOKIE_JAR_MAX_ENTRIES 1024U
+/*
+ * MagiC stores a 16-byte Memory Control Block (MCB: magic, length, owner,
+ * prev) inline immediately before each allocated block in RAM, so contiguous
+ * 256-byte allocations sit 272 bytes apart rather than 256 bytes apart.
+ */
+#define MAGIC_MCB_SIZE 16UL
 #define MAX_LIVE_BLOCKS 4096UL
 
 static void *batch[BATCH_SIZE];
@@ -353,182 +376,355 @@ static int benchmark_fragmented_heap(void)
     return 1;
 }
 
+enum kernel_footprint_kind {
+    KERNEL_FOOTPRINT_TOS = 0,
+    KERNEL_FOOTPRINT_MAGIC = 1,
+    KERNEL_FOOTPRINT_MINT = 2
+};
+
 /*
- * Measure how fast GEMDOS answers Malloc(-1L) as the free list grows.
+ * Inspect the Atari cookie jar in 68000 Supervisor Mode (called via Supexec).
+ *
+ * Low RAM ($0000-$07FF) is hardware-protected against User Mode access on the
+ * Atari ST; reading address 0x5a0 directly from normal C code causes a Bus
+ * Error. Walking the jar inside Supexec also stays safe if FreeMiNT memory
+ * protection is active.
+ */
+static long detect_kernel_footprint_supervisor(void)
+{
+    /*
+     * volatile tells GCC not to cache or optimize away this hardware/OS memory
+     * read. uintptr_t is an unsigned integer type wide enough to hold a memory
+     * address (32 bits on Atari 68000).
+     */
+    uintptr_t jar_addr = *(volatile uintptr_t *)COOKIE_JAR_PTR_ADDR;
+    const volatile uint32_t *jar = (const volatile uint32_t *)jar_addr;
+    unsigned int entries = 0;
+    int saw_magx = 0;
+
+    /*
+     * TOS 1.00-1.04 predate the cookie jar, so _p_cookies is 0 (NULL) unless
+     * a TSR installed one. No cookie jar means plain Atari TOS.
+     */
+    if (jar == NULL) {
+        return (long)KERNEL_FOOTPRINT_TOS;
+    }
+
+    /*
+     * Each entry is a pair of 32-bit values: jar[0] is the 4-byte ASCII tag
+     * and jar[1] is its value. A tag of 0 marks the end of the table.
+     */
+    while (entries < COOKIE_JAR_MAX_ENTRIES && jar[0] != 0UL) {
+        uint32_t tag = jar[0];
+
+        if (tag == COOKIE_MINT) {
+            return (long)KERNEL_FOOTPRINT_MINT;
+        }
+        if (tag == COOKIE_MAGX) {
+            saw_magx = 1;
+        }
+        jar += 2;
+        ++entries;
+    }
+
+    return (long)(saw_magx ? KERNEL_FOOTPRINT_MAGIC : KERNEL_FOOTPRINT_TOS);
+}
+
+/*
+ * Return the known contiguous address spacing for FRAGMENT_BLOCK_SIZE (256 B)
+ * allocations on the active kernel, or 0 when the kernel's allocation
+ * footprint cannot be predicted without configuration-specific knowledge.
+ *
+ * - Standard Atari TOS / EmuTOS keep Memory Descriptors (MDs) outside user
+ *   RAM, so adjacent 256-byte allocations are spaced by exactly 256 bytes.
+ * - MagiC places a 16-byte inline MCB header before each block (272 bytes).
+ * - FreeMiNT rounds Malloc() up to a kernel quantum/page size that varies by
+ *   machine and memory-protection setup, so we treat its footprint as unknown.
+ */
+static uintptr_t detect_expected_block_footprint(const char **kernel_name_out)
+{
+    enum kernel_footprint_kind kind =
+        (enum kernel_footprint_kind)Supexec(detect_kernel_footprint_supervisor);
+
+    switch (kind) {
+    case KERNEL_FOOTPRINT_MAGIC:
+        *kernel_name_out = "MagiC";
+        return (uintptr_t)FRAGMENT_BLOCK_SIZE + MAGIC_MCB_SIZE;
+    case KERNEL_FOOTPRINT_MINT:
+        *kernel_name_out = "MiNT";
+        return 0U;
+    case KERNEL_FOOTPRINT_TOS:
+    default:
+        *kernel_name_out = "TOS/EmuTOS";
+        return (uintptr_t)FRAGMENT_BLOCK_SIZE;
+    }
+}
+
+/*
+ * Sort an array of pointers in ascending memory-address order using insertion
+ * sort. Sorting in place lets us inspect physical adjacency even on top-down
+ * allocators while keeping release_batch() simple and free of double-frees.
+ */
+static void sort_pointers_by_address(void **ptrs, unsigned int count)
+{
+    unsigned int i;
+
+    for (i = 1; i < count; ++i) {
+        void *key = ptrs[i];
+        uintptr_t key_addr = (uintptr_t)key;
+        unsigned int j = i;
+
+        while (j > 0 && (uintptr_t)ptrs[j - 1U] > key_addr) {
+            ptrs[j] = ptrs[j - 1U];
+            --j;
+        }
+        ptrs[j] = key;
+    }
+}
+
+/*
+ * Time MALLOC_QUERY_CALLS invocations of Malloc(-1L) in a single tight loop.
+ *
+ * TOS's _hz_200 system clock only ticks every 5 ms (200 Hz), which is far
+ * coarser than one GEMDOS trap. Reading the clock once before and once after
+ * thousands of queries avoids per-call Supexec() overhead and yields a
+ * measurable total tick count.
+ */
+static int time_malloc_query_sample(unsigned int holes)
+{
+    unsigned long attempts = 0;
+    unsigned long queries = 0;
+    unsigned long query_failures = 0;
+    unsigned long call;
+    long last_largest = 0;
+    long last_error = 0;
+    int have_largest = 0;
+    uint32_t start = timing_read_hz_200();
+    uint32_t ticks;
+    char label[48];
+
+    for (call = 0; call < MALLOC_QUERY_CALLS; ++call) {
+        long largest;
+
+        ++attempts;
+        largest = Malloc(-1L);
+        /*
+         * For Malloc(-1L), any non-negative value is the largest free block
+         * size in bytes (0 is valid if RAM is completely full); only negative
+         * values indicate a GEMDOS error code.
+         */
+        if (largest < 0) {
+            ++query_failures;
+            last_error = largest;
+            break;
+        }
+        last_largest = largest;
+        have_largest = 1;
+        ++queries;
+    }
+
+    ticks = timing_elapsed_ticks(start, timing_read_hz_200());
+    snprintf(label, sizeof(label), "Malloc(-1) query (%u holes)", holes);
+    timing_report_rate(label, ticks, attempts, "call attempts", "call");
+
+    if (have_largest) {
+        output_printf("  completed queries: %lu; largest free block: "
+                      "%ld bytes; query failures: %lu",
+                      queries, last_largest, query_failures);
+    } else {
+        output_printf("  completed queries: %lu; largest free block: "
+                      "query failed (%ld); query failures: %lu",
+                      queries, last_error, query_failures);
+    }
+
+    return query_failures == 0;
+}
+
+/*
+ * Measure Malloc(-1L) query latency as fenced holes are introduced into a
+ * single allocated batch (0, 2, 4, and 6 holes).
  *
  * In Atari TOS / GEMDOS, passing -1L (all bits set as a 32-bit signed long)
  * to Malloc() does NOT allocate memory. Instead, it asks the kernel for the
- * byte size of the largest single contiguous free block currently available.
- * Internally, GEMDOS tracks free regions in a linked list of Memory
- * Descriptors (MDs), so answering Malloc(-1L) requires walking that list.
+ * byte size of the largest contiguous free block currently available.
+ * Different Atari kernels implement this differently (e.g. TOS/EmuTOS walk a
+ * free-MD list, while MagiC walks an inline MCB chain), so we report query
+ * latency versus holes introduced rather than assuming one internal data
+ * structure.
  *
- * To vary the free-list length without exhausting the fixed MD pools of older
- * TOS versions, we allocate BATCH_SIZE (16) small blocks and then free evenly
- * spaced blocks to punch 0, 2, 4, or 8 non-adjacent "holes". Because live
- * blocks remain between each hole—and the last block (index 15) is never freed
- * during the test—GEMDOS cannot merge (coalesce) the holes together or into
- * the main remaining free pool, guaranteeing distinct free-list entries.
+ * GEMDOS does not guarantee that successive Malloc() calls return physically
+ * adjacent blocks. To make sure freeing a block actually creates an isolated
+ * hole instead of silently merging (coalescing) into an existing neighboring
+ * free gap, we:
+ *   1. Allocate one 16-block batch and time the 0-hole baseline immediately.
+ *   2. Sort the pointers by address and look for a contiguous run of at least
+ *      13 blocks spaced by the active kernel's known footprint (256 B on
+ *      TOS/EmuTOS, 272 B on MagiC). We do NOT guess adjacency from the
+ *      smallest observed gap, because pre-existing alternating gaps could
+ *      produce a uniform spacing (e.g. 512 B) that is not actually contiguous.
+ *   3. Progressively free two strictly interior blocks per step inside that
+ *      verified run (indices +1,+3 -> +5,+7 -> +9,+11) so every freed block
+ *      is physically bounded on both sides by live fence blocks from our
+ *      batch, and each step adds two holes to the exact same heap layout.
+ *   4. If the kernel footprint is unknown or no 13-block verified run exists,
+ *      keep the 0-hole baseline and report why fragmented samples were skipped.
  */
 static int benchmark_malloc_query(void)
 {
-    /*
-     * "static const" keeps this read-only table in static storage instead of
-     * rebuilding it on the stack every call. Each value divides BATCH_SIZE
-     * (16) evenly so we can space holes uniformly across the batch.
-     */
-    static const unsigned int hole_counts[] = { 0, 2, 4, 8 };
-    unsigned int level;
+    static const unsigned int hole_steps[] = { 2U, 4U, 6U };
+    const char *kernel_name = "TOS/EmuTOS";
+    uintptr_t expected_footprint =
+        detect_expected_block_footprint(&kernel_name);
+    unsigned int i;
+    unsigned int allocated = 0;
+    unsigned int best_start = 0;
+    unsigned int best_len = 0;
+    unsigned int holes = 0;
+    unsigned long hole_free_failures = 0;
+    unsigned long cleanup_failures = 0;
+    uintptr_t min_spacing = 0;
+    uintptr_t max_spacing = 0;
+    int setup_failed = 0;
+    int baseline_ok = 0;
 
-    /*
-     * sizeof(hole_counts) / sizeof(hole_counts[0]) is a standard C idiom that
-     * computes the number of elements in a fixed-size array at compile time.
-     */
-    for (level = 0; level < sizeof(hole_counts) / sizeof(hole_counts[0]);
-         ++level) {
-        unsigned int i;
-        unsigned int allocated = 0;
-        unsigned int holes = 0;
+    /* Step 1: Allocate one 16-block batch used across all four levels. */
+    for (i = 0; i < BATCH_SIZE; ++i) {
+        long address = Malloc(FRAGMENT_BLOCK_SIZE);
+
         /*
-         * When hole_counts[level] is 0 we will not free any blocks, so stride
-         * is set to 1 only to avoid dividing by zero. For 2, 4, and 8 holes
-         * across 16 blocks, stride becomes 8, 4, and 2 respectively.
+         * GEMDOS Malloc() returns a positive 32-bit address on success,
+         * 0 when out of memory, or a negative error code on failure.
          */
-        unsigned int stride = hole_counts[level] == 0
-            ? 1U
-            : BATCH_SIZE / hole_counts[level];
-        unsigned long attempts = 0;
-        unsigned long queries = 0;
-        unsigned long query_failures = 0;
-        unsigned long hole_free_failures = 0;
-        unsigned long cleanup_failures = 0;
-        long last_largest = 0;
-        long last_error = 0;
-        int have_largest = 0;
-        int setup_failed = 0;
-
-        /* Step 1: Allocate a contiguous-ish row of 16 small blocks. */
-        for (i = 0; i < BATCH_SIZE; ++i) {
-            long address = Malloc(FRAGMENT_BLOCK_SIZE);
-
-            /*
-             * GEMDOS Malloc() returns a positive 32-bit address on success,
-             * 0 when out of memory, or a negative error code on failure.
-             */
-            if (address <= 0) {
-                setup_failed = 1;
-                break;
-            }
-            batch[i] = (void *)address;
-            ++allocated;
-        }
-
-        if (setup_failed) {
-            /* Always release any blocks we managed to allocate before leaving. */
-            cleanup_failures = release_batch(allocated);
-            output_printf("Malloc(-1) query (%u holes): setup stopped after "
-                          "%u/%u blocks; cleanup failures: %lu",
-                          hole_counts[level], allocated, BATCH_SIZE,
-                          cleanup_failures);
-            if (cleanup_failures != 0) {
-                return 0;
-            }
+        if (address <= 0) {
+            setup_failed = 1;
             break;
         }
+        batch[i] = (void *)address;
+        ++allocated;
+    }
 
-        /*
-         * Step 2: Free every stride-th block to create isolated holes.
-         * Since 15 is odd, batch[15] stays allocated in every level and acts
-         * as a fence between the last hole and the rest of free RAM.
-         */
-        for (i = 0; i < allocated && holes < hole_counts[level]; ++i) {
-            if (i % stride == 0) {
-                if (Mfree(batch[i]) == 0) {
-                    batch[i] = NULL;
-                    ++holes;
-                } else {
-                    ++hole_free_failures;
-                }
-            }
-        }
-
-        /*
-         * Step 3: Time a tight loop of Malloc(-1L) queries.
-         * TOS's _hz_200 system clock only ticks every 5 ms (200 Hz), which is
-         * far coarser than one GEMDOS trap. Reading the clock once before and
-         * once after thousands of queries avoids per-call Supexec() overhead
-         * and yields a measurable total tick count.
-         */
-        if (hole_free_failures == 0) {
-            unsigned long call;
-            uint32_t start = timing_read_hz_200();
-
-            for (call = 0; call < MALLOC_QUERY_CALLS; ++call) {
-                long largest;
-
-                ++attempts;
-                largest = Malloc(-1L);
-                /*
-                 * For Malloc(-1L), any non-negative value is the largest free
-                 * block size in bytes (0 is valid if RAM is completely full);
-                 * only negative values indicate a GEMDOS error code.
-                 */
-                if (largest < 0) {
-                    ++query_failures;
-                    last_error = largest;
-                    break;
-                }
-                last_largest = largest;
-                have_largest = 1;
-                ++queries;
-            }
-            {
-                uint32_t ticks =
-                    timing_elapsed_ticks(start, timing_read_hz_200());
-                char label[48];
-
-                snprintf(label, sizeof(label), "Malloc(-1) query (%u holes)",
-                         holes);
-                timing_report_rate(label, ticks, attempts,
-                                   "call attempts", "call");
-            }
-        } else {
-            output_printf("Malloc(-1) query (%u holes): skipped queries after "
-                          "%lu hole-free failure(s)",
-                          holes, hole_free_failures);
-        }
-
-        /* Step 4: Release all remaining blocks so the heap returns to normal. */
+    if (setup_failed) {
+        /* Always release any blocks we managed to allocate before leaving. */
         cleanup_failures = release_batch(allocated);
-        if (have_largest) {
-            output_printf("  completed queries: %lu; largest free block: "
-                          "%ld bytes; query failures: %lu; "
-                          "hole-free failures: %lu; cleanup failures: %lu",
-                          queries, last_largest, query_failures,
-                          hole_free_failures, cleanup_failures);
-        } else if (query_failures != 0) {
-            output_printf("  completed queries: %lu; largest free block: "
-                          "query failed (%ld); query failures: %lu; "
-                          "hole-free failures: %lu; cleanup failures: %lu",
-                          queries, last_error, query_failures,
-                          hole_free_failures, cleanup_failures);
-        } else {
-            output_printf("  completed queries: %lu; largest free block: "
-                          "unavailable; query failures: %lu; "
-                          "hole-free failures: %lu; cleanup failures: %lu",
-                          queries, query_failures, hole_free_failures,
-                          cleanup_failures);
-        }
+        output_printf("Malloc(-1) query: setup stopped after %u/%u blocks; "
+                      "cleanup failures: %lu",
+                      allocated, BATCH_SIZE, cleanup_failures);
+        return cleanup_failures == 0;
+    }
 
-        /*
-         * Returning 0 tells bench_memory_run() to halt further tests if we
-         * could not clean up, preventing leaked blocks from skewing later runs.
-         */
-        if (cleanup_failures != 0) {
-            return 0;
+    /* Step 2: Sort in place and inspect physical spacing & verified run. */
+    sort_pointers_by_address(batch, allocated);
+    if (allocated > 0) {
+        unsigned int cur_start = 0;
+        unsigned int cur_len = 1;
+
+        best_start = 0;
+        best_len = 1;
+        for (i = 0; i + 1U < allocated; ++i) {
+            uintptr_t gap =
+                (uintptr_t)batch[i + 1U] - (uintptr_t)batch[i];
+
+            if (i == 0 || gap < min_spacing) {
+                min_spacing = gap;
+            }
+            if (i == 0 || gap > max_spacing) {
+                max_spacing = gap;
+            }
+
+            if (expected_footprint != 0U && gap == expected_footprint) {
+                ++cur_len;
+                if (cur_len > best_len) {
+                    best_start = cur_start;
+                    best_len = cur_len;
+                }
+            } else {
+                cur_start = i + 1U;
+                cur_len = 1;
+            }
         }
     }
 
-    return 1;
+    if (expected_footprint != 0U) {
+        output_printf("Malloc(-1) layout: kernel %s; expected footprint "
+                      "%lu bytes; verified run %u/%u blocks "
+                      "(observed spacing: %lu..%lu bytes)",
+                      kernel_name, (unsigned long)expected_footprint,
+                      best_len, allocated, (unsigned long)min_spacing,
+                      (unsigned long)max_spacing);
+    } else {
+        output_printf("Malloc(-1) layout: kernel %s; expected footprint "
+                      "unknown (observed spacing: %lu..%lu bytes)",
+                      kernel_name, (unsigned long)min_spacing,
+                      (unsigned long)max_spacing);
+    }
+
+    /* Step 3: Always measure the 0-hole baseline on this batch. */
+    baseline_ok = time_malloc_query_sample(0U);
+
+    /*
+     * Step 4: Only run the fragmented levels (2, 4, 6 holes) if the baseline
+     * succeeded and we verified a contiguous run long enough to fence every
+     * freed block on both sides.
+     */
+    if (baseline_ok && expected_footprint == 0U) {
+        output_printf("Malloc(-1) query: skipped fragmented queries "
+                      "(2, 4, 6 holes) - unknown allocation footprint for %s",
+                      kernel_name);
+    } else if (baseline_ok && best_len < MALLOC_QUERY_MIN_RUN) {
+        output_printf("Malloc(-1) query: skipped fragmented queries "
+                      "(2, 4, 6 holes) - verified run %u < required %u blocks",
+                      best_len, MALLOC_QUERY_MIN_RUN);
+    } else if (baseline_ok) {
+        unsigned int step_index;
+
+        /*
+         * sizeof(hole_steps) / sizeof(hole_steps[0]) is a standard C idiom
+         * that computes the element count of a fixed-size array at compile
+         * time. Each step frees the next two odd-offset blocks inside the
+         * verified run (best_start + 1, +3, +5, +7, +9, +11), leaving every
+         * even-offset block (best_start + 0, +2, ..., +12) live as a fence.
+         */
+        for (step_index = 0;
+             step_index < sizeof(hole_steps) / sizeof(hole_steps[0]);
+             ++step_index) {
+            unsigned int target_holes = hole_steps[step_index];
+
+            while (holes < target_holes) {
+                unsigned int idx = best_start + (2U * holes) + 1U;
+
+                if (Mfree(batch[idx]) == 0) {
+                    batch[idx] = NULL;
+                    ++holes;
+                } else {
+                    ++hole_free_failures;
+                    break;
+                }
+            }
+
+            if (hole_free_failures != 0) {
+                output_printf("Malloc(-1) query (%u holes): skipped queries "
+                              "after %lu hole-free failure(s)",
+                              target_holes, hole_free_failures);
+                break;
+            }
+
+            if (!time_malloc_query_sample(holes)) {
+                break;
+            }
+        }
+    }
+
+    /* Step 5: Release every block still live in the shared batch. */
+    cleanup_failures = release_batch(allocated);
+    output_printf("  batch cleanup: hole-free failures: %lu; "
+                  "cleanup failures: %lu",
+                  hole_free_failures, cleanup_failures);
+
+    /*
+     * Returning 0 tells bench_memory_run() to halt further tests if we could
+     * not clean up, preventing leaked blocks from skewing later benchmarks.
+     */
+    return cleanup_failures == 0;
 }
 
 static int report_largest_block_after_fragmentation(long starting_largest)
@@ -718,10 +914,10 @@ int bench_memory_run(void)
     }
     if (safe_to_continue) {
         /*
-         * Time GEMDOS free-list queries (Malloc(-1L)) across 0, 2, 4, and 8
-         * non-adjacent holes right after the fragmentation probe benchmark.
+         * Time GEMDOS Malloc(-1L) queries across 0, 2, 4, and 6 fenced holes
+         * introduced into a single verified contiguous batch.
          */
-        output_puts("Running Malloc(-1) free-list traversal queries...");
+        output_puts("Running Malloc(-1) query latency vs. holes...");
         safe_to_continue = benchmark_malloc_query();
     }
     if (safe_to_continue) {
