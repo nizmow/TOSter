@@ -7,40 +7,48 @@ other subsystem benchmarks in the goals table are planned.
 API references, source notes, and compatibility caveats are collected in
 [docs/reference](docs/reference/README.md).
 
-## Benchmark goals
+## Benchmark checklist
 
-| Subsystem | Functions | Benchmark |
-| --- | --- | --- |
-| GEMDOS memory | `Malloc`, `Mfree` | Allocation/deallocation latency |
-| GEMDOS memory | `Mxalloc` | ST-RAM versus TT-RAM allocation |
-| GEMDOS memory | `Mshrink` | Block resizing |
-| GEMDOS memory | `Malloc(-1)` | Free-list traversal |
-| GEMDOS memory | `Malloc`, `Mfree` | Fragmentation and coalescing performance |
-| GEMDOS filesystem | `Fopen`, `Fclose` | File opening overhead |
-| GEMDOS filesystem | `Fcreate`, `Fdelete` | Small-file creation/deletion |
-| GEMDOS filesystem | `Fread`, `Fwrite` | Sequential and random I/O |
-| GEMDOS filesystem | `Fseek` | Seeking within large files |
-| GEMDOS filesystem | `Fsfirst`, `Fsnext` | Directory enumeration |
-| GEMDOS filesystem | `Dcreate`, `Ddelete` | Directory operations |
-| GEMDOS process | `Pexec` | Process loading and execution |
-| GEMDOS syscall | `Sversion` | Basic trap dispatch overhead |
-| BIOS | `Rwabs` | Sector throughput |
-| XBIOS | `Physbase`, `Getrez` | Basic trap dispatch overhead |
-| VDI | `vro_cpyfm` | Screen-to-screen and RAM-to-screen copying |
-| VDI | `v_gtext`, `v_pline`, `vr_recfl` | Drawing primitives |
-| VDI | `vq_extnd` | Non-rendering call overhead |
-| AES | `wind_create`, `wind_delete` | Window management |
-| AES | `objc_draw` | Object tree rendering |
-| AES | `appl_find` | Application lookup |
+### GEMDOS memory
 
-### Memory allocation scenarios
+- [x] `Malloc`, `Mfree` — Allocation/deallocation latency and
+  fragmentation/coalescing. Covered scenarios: immediate pairs, FIFO/LIFO
+  batches, deterministic random operations, increasing fragmentation, largest
+  block after fragmentation, and maximum live allocations.
+- [ ] `Mxalloc` — ST-RAM versus TT-RAM allocation.
+- [ ] `Mshrink` — Block resizing.
+- [ ] `Malloc(-1)` — Timed free-list traversal.
 
-- Repeated allocation and immediate freeing.
-- Batch allocation followed by FIFO and LIFO freeing.
-- Deterministically randomized allocations and frees.
-- Allocation into an increasingly fragmented heap.
-- Largest allocatable block after fragmentation.
-- Maximum number of simultaneously allocated blocks.
+### GEMDOS filesystem
+
+- [ ] `Fopen`, `Fclose` — File opening overhead.
+- [ ] `Fcreate`, `Fdelete` — Small-file creation/deletion.
+- [ ] `Fread`, `Fwrite` — Sequential and random I/O.
+- [ ] `Fseek` — Seeking within large files.
+- [ ] `Fsfirst`, `Fsnext` — Directory enumeration.
+- [ ] `Dcreate`, `Ddelete` — Directory operations.
+
+### GEMDOS process and syscall
+
+- [ ] `Pexec` — Process loading and execution.
+- [ ] `Sversion` — Basic trap dispatch overhead.
+
+### BIOS and XBIOS
+
+- [ ] BIOS `Rwabs` — Sector throughput.
+- [ ] XBIOS `Physbase`, `Getrez` — Basic trap dispatch overhead.
+
+### VDI
+
+- [ ] `vro_cpyfm` — Screen-to-screen and RAM-to-screen copying.
+- [ ] `v_gtext`, `v_pline`, `vr_recfl` — Drawing primitives.
+- [ ] `vq_extnd` — Non-rendering call overhead.
+
+### AES
+
+- [ ] `wind_create`, `wind_delete` — Window management.
+- [ ] `objc_draw` — Object tree rendering.
+- [ ] `appl_find` — Application lookup.
 
 ## Development setup
 
