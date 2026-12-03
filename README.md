@@ -9,32 +9,35 @@ API references, source notes, and compatibility caveats are collected in
 
 ## Benchmark goals
 
-| Subsystem | Functions | Benchmark |
-| --- | --- | --- |
-| GEMDOS memory | `Malloc`, `Mfree` | Allocation/deallocation latency |
-| GEMDOS memory | `Mxalloc` | ST-RAM versus TT-RAM allocation |
-| GEMDOS memory | `Mshrink` | Block resizing |
-| GEMDOS memory | `Malloc(-1)` | Free-list traversal |
-| GEMDOS memory | `Malloc`, `Mfree` | Fragmentation and coalescing performance |
-| GEMDOS filesystem | `Fopen`, `Fclose` | File opening overhead |
-| GEMDOS filesystem | `Fcreate`, `Fdelete` | Small-file creation/deletion |
-| GEMDOS filesystem | `Fread`, `Fwrite` | Sequential and random I/O |
-| GEMDOS filesystem | `Fseek` | Seeking within large files |
-| GEMDOS filesystem | `Fsfirst`, `Fsnext` | Directory enumeration |
-| GEMDOS filesystem | `Dcreate`, `Ddelete` | Directory operations |
-| GEMDOS process | `Pexec` | Process loading and execution |
-| GEMDOS syscall | `Sversion` | Basic trap dispatch overhead |
-| BIOS | `Rwabs` | Sector throughput |
-| XBIOS | `Physbase`, `Getrez` | Basic trap dispatch overhead |
-| VDI | `vro_cpyfm` | Screen-to-screen and RAM-to-screen copying |
-| VDI | `v_gtext`, `v_pline`, `vr_recfl` | Drawing primitives |
-| VDI | `vq_extnd` | Non-rendering call overhead |
-| AES | `wind_create`, `wind_delete` | Window management |
-| AES | `objc_draw` | Object tree rendering |
-| AES | `appl_find` | Application lookup |
+| Status | Subsystem | Functions | Benchmark |
+| --- | --- | --- | --- |
+| ☑ | GEMDOS memory | `Malloc`, `Mfree` | Allocation/deallocation latency |
+| ☐ | GEMDOS memory | `Mxalloc` | ST-RAM versus TT-RAM allocation |
+| ☐ | GEMDOS memory | `Mshrink` | Block resizing |
+| ☐ | GEMDOS memory | `Malloc(-1)` | Free-list traversal |
+| ☑ | GEMDOS memory | `Malloc`, `Mfree` | Fragmentation and coalescing performance |
+| ☑ | GEMDOS memory | `Malloc` | Maximum simultaneous allocations |
+| ☐ | GEMDOS filesystem | `Fopen`, `Fclose` | File opening overhead |
+| ☐ | GEMDOS filesystem | `Fcreate`, `Fdelete` | Small-file creation/deletion |
+| ☐ | GEMDOS filesystem | `Fread`, `Fwrite` | Sequential and random I/O |
+| ☐ | GEMDOS filesystem | `Fseek` | Seeking within large files |
+| ☐ | GEMDOS filesystem | `Fsfirst`, `Fsnext` | Directory enumeration |
+| ☐ | GEMDOS filesystem | `Dcreate`, `Ddelete` | Directory operations |
+| ☐ | GEMDOS process | `Pexec` | Process loading and execution |
+| ☐ | GEMDOS syscall | `Sversion` | Basic trap dispatch overhead |
+| ☐ | BIOS | `Rwabs` | Sector throughput |
+| ☐ | XBIOS | `Physbase`, `Getrez` | Basic trap dispatch overhead |
+| ☐ | VDI | `vro_cpyfm` | Screen-to-screen and RAM-to-screen copying |
+| ☐ | VDI | `v_gtext`, `v_pline`, `vr_recfl` | Drawing primitives |
+| ☐ | VDI | `vq_extnd` | Non-rendering call overhead |
+| ☐ | AES | `wind_create`, `wind_delete` | Window management |
+| ☐ | AES | `objc_draw` | Object tree rendering |
+| ☐ | AES | `appl_find` | Application lookup |
 
-Details about what each benchmark measures, implementation status, and timing
-notes are in [docs/benchmarks.md](docs/benchmarks.md).
+`☑` Implemented; `☐` not yet implemented.
+
+Benchmark workloads and timing details are in
+[docs/benchmarks.md](docs/benchmarks.md).
 
 ## Development setup
 
