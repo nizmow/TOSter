@@ -1,0 +1,90 @@
+name: Atari build and test
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends podman
+
+      - name: Build Atari toolchain container
+        run: scripts/atari-container build
+
+      - name: Build NeoST container
+        run: scripts/neost-container build
+
+      - name: Build program and ST disk image
+        run: |
+          scripts/atari-container run make all st-image
+          scripts/atari-container run sh -lc 'rm -f build/toster.zip && zip -j build/toster.zip build/toster.prg build/toster.st'
+
+      - name: Run memory benchmarks in NeoST
+        run: >-
+          scripts/neost-container run neost-headless
+          --machine st --mem 512k --frames 12000 --keys-at 10000 ' '
+          --gemdos build --auto 'C:\TOSTER.PRG'
+          --console-log build/neost-console.log --no-disk
+          /opt/neost/usr/roms/etos192us.img
+
+      - name: Check benchmark results
+        shell: bash
+        run: |
+          log=build/neost-console.log
+          required=(
+            'GEMDOS version: 0.20'
+            'Immediate Malloc(32)/Mfree pairs:'
+            'FIFO allocation:'
+            'FIFO freeing:'
+            'LIFO allocation:'
+            'LIFO freeing:'
+            'Deterministic randomized Malloc/Mfree:'
+            'Fragmented heap (0 holes):'
+            'Fragmented heap (2 holes):'
+            'Fragmented heap (4 holes):'
+            'Fragmented heap (8 holes):'
+            'Largest free block before holes:'
+            'Maximum simultaneously allocated minimum-size blocks:'
+            'Mfree failures while releasing blocks: 0; retry failures: 0'
+            'Heap restored to starting largest block: yes'
+            'Returning to desktop.'
+          )
+          for marker in "${required[@]}"; do
+            if ! grep -Fq "$marker" "$log"; then
+              echo "Missing benchmark output: $marker" >&2
+              cat "$log" >&2
+              exit 1
+            fi
+          done
+          for order in FIFO LIFO; do
+            grep -Eq "^${order} allocation: .*8192 call attempts" "$log"
+            grep -Eq "^${order} freeing: .*8192 call attempts" "$log"
+          done
+          if grep -Eq 'allocation failures: [1-9][0-9]*|Mfree failures: [1-9][0-9]*|timed Mfree failures: [1-9][0-9]*|cleanup failures: [1-9][0-9]*|retry failures: [1-9][0-9]*|hole-free failures: [1-9][0-9]*' "$log"; then
+            echo 'Benchmark reported an allocation or free failure:' >&2
+            cat "$log" >&2
+            exit 1
+          fi
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: toster-${{ github.sha }}
+          path: |
+            build/toster.prg
+            build/toster.st
+            build/toster.zip
+            build/neost-console.log
+          if-no-files-found: error
+          retention-days: 14

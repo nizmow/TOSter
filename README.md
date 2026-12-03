@@ -69,6 +69,9 @@ system disk.
 `mise run clean` removes generated files. `mise run neost:version` checks the
 container's NeoST runner.
 
+GitHub Actions runs the benchmark on pushes and pull requests and uploads a
+14-day artifact containing the PRG, `.st` image, ZIP, and NeoST console log.
+
 The first benchmark exercises GEMDOS `Malloc`/`Mfree`: immediate pairs,
 batch allocation with FIFO/LIFO freeing, deterministic randomized operations,
 increasing fragmentation, largest free block after fragmentation, and maximum
