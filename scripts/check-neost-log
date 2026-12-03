@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-log="${1:-build/neost-console.log}"
+log="${1:-build/TOSTER.LOG}"
 
 fail()
 {

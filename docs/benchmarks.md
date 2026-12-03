@@ -140,7 +140,28 @@ rate, which times the full loop with only two clock reads.
 The batch and fragmentation cases hold at most 16 blocks at a time to limit
 pressure on older TOS memory-descriptor pools.
 
-### Returning to the desktop
+### Display, logging, and returning to the desktop
 
-After printing the report, the program waits for one key via GEMDOS `Cnecin`
-before returning to the desktop.
+When AES is available, TOSter opens a fullscreen borderless GEM window covering
+the desktop work area below the menu bar, locks screen updates and mouse
+control (`wind_update` + `graf_mouse(M_OFF)`) while benchmarks run, and renders
+word-wrapped output via VDI (`v_gtext`). This prevents background desktop
+redraws on multitasking systems such as MagiC and MiNT, and restores the
+desktop cleanly when the window closes. If AES is not active (for example, when
+launched before GEM starts), TOSter falls back to GEMDOS console output and
+`Cnecin`.
+
+Log file output is disabled by default so normal desktop runs do not write to
+disk. It can be enabled in three ways:
+
+- Pass `--log [path]` (or `-l [path]`, defaulting to `TOSTER.LOG`) on the
+  command line.
+- Place an optional `TOSTER.CFG` file in the working directory containing
+  `log=<path>` (used by headless CI runs).
+- In GEM mode, press `S` at the end-of-run screen to save the buffered report
+  to `TOSTER.LOG`.
+
+In GEM mode, after the benchmarks finish, `Up`, `Down`, and `Home` scroll
+through the buffered output, and any other key closes the window and returns to
+the desktop. In console fallback mode (without AES), the `S` save shortcut and
+scroll keys are unavailable; any key exits immediately via `Cnecin`.
