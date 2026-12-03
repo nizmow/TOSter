@@ -14,7 +14,7 @@ API references, source notes, and compatibility caveats are collected in
 | ☑ | GEMDOS memory | `Malloc`, `Mfree` | Allocation/deallocation latency |
 | ☐ | GEMDOS memory | `Mxalloc` | ST-RAM versus TT-RAM allocation |
 | ☐ | GEMDOS memory | `Mshrink` | Block resizing |
-| ☐ | GEMDOS memory | `Malloc(-1)` | Free-list traversal |
+| ☑ | GEMDOS memory | `Malloc(-1)` | Free-list traversal |
 | ☑ | GEMDOS memory | `Malloc`, `Mfree` | Fragmentation and coalescing performance |
 | ☑ | GEMDOS memory | `Malloc` | Maximum simultaneous allocations |
 | ☐ | GEMDOS filesystem | `Fopen`, `Fclose` | File opening overhead |

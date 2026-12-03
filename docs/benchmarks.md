@@ -22,8 +22,18 @@ memory can be reused by later allocations.
 
 ### `Malloc(-1)` — Free-list traversal
 
-Returns the largest available block. Timing the query across different heap
-states shows the cost of traversing the free list.
+Returns the largest available free block without allocating memory. TOSter
+allocates a single 16-block batch of 256-byte blocks, times a 0-hole baseline
+of 4096 `Malloc(-1)` calls with one `_hz_200` start/end pair, sorts the
+pointers by address, and verifies a contiguous run of at least 13 blocks
+matching the active kernel's known allocation footprint (256 bytes on standard
+TOS/EmuTOS with external memory descriptors; 272 bytes on MagiC with inline
+16-byte MCB headers). Inside that verified run it progressively frees two
+strictly interior blocks per step (2, 4, and 6 fenced holes on the same heap
+layout), reporting query latency versus holes introduced. If the kernel
+footprint is unknown (such as FreeMiNT) or no 13-block verified run is found,
+TOSter keeps the 0-hole baseline, logs the observed pointer spacing, and skips
+the fragmented samples rather than reporting an unverified hole count.
 
 ### `Malloc`, `Mfree` — Fragmentation and coalescing
 

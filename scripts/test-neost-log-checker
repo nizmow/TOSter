@@ -19,6 +19,11 @@ Fragmented heap (0 holes): 1 ticks, 2048 pair attempts
 Fragmented heap (2 holes): 1 ticks, 2048 pair attempts
 Fragmented heap (4 holes): 1 ticks, 2048 pair attempts
 Fragmented heap (8 holes): 1 ticks, 2048 pair attempts
+Malloc(-1) layout: kernel TOS/EmuTOS; expected footprint 256 bytes; verified run 16/16 blocks (observed spacing: 256..256 bytes)
+Malloc(-1) query (0 holes): 1 ticks, 4096 call attempts
+Malloc(-1) query (2 holes): 1 ticks, 4096 call attempts
+Malloc(-1) query (4 holes): 1 ticks, 4096 call attempts
+Malloc(-1) query (6 holes): 1 ticks, 4096 call attempts
 Largest free block before holes: 100 bytes
 Maximum simultaneously allocated minimum-size blocks: 1
 Mfree failures while releasing blocks: 0; retry failures: 0
@@ -44,9 +49,12 @@ expect_rejected()
 for failure in \
     'Fragmented heap (8 holes): setup stopped after 8/16 blocks; cleanup failures: 0' \
     'Fragmented heap (8 holes): skipped probes after setup failure' \
+    'Malloc(-1) query (6 holes): skipped queries after 1 hole-free failure(s)' \
+    'Malloc(-1) query: skipped fragmented queries (2, 4, 6 holes) - verified run 1 < required 13 blocks' \
     'Largest-block scenario: post-cleanup query failed (-39)' \
     'Stopping remaining tests because memory cleanup failed.' \
     'allocation failures: 1' \
+    'query failures: 1' \
     'Mfree failures: 1' \
     'timed Mfree failures: 1' \
     'cleanup failures: 1' \
@@ -68,4 +76,11 @@ expect_rejected 'missing FIFO timing output' "$tmpdir/missing-fifo.log"
 grep -v '^Fragmented heap (8 holes):' "$good" > "$tmpdir/missing-fragment.log"
 expect_rejected 'missing 8-hole probe output' "$tmpdir/missing-fragment.log"
 
-printf 'Benchmark log validator accepts CRLF logs and rejects setup/query/early-stop, zero-block, and missing-output cases.\n'
+grep -v '^Malloc(-1) query (6 holes):' "$good" > "$tmpdir/missing-malloc-query.log"
+expect_rejected 'missing 6-hole Malloc(-1) query output' "$tmpdir/missing-malloc-query.log"
+
+awk '/^Malloc\(-1\) query \(6 holes\):/ { sub(/4096 call attempts/, "14096 call attempts") } { print }' \
+    "$good" > "$tmpdir/wrong-malloc-query-count.log"
+expect_rejected 'wrong Malloc(-1) call attempt count (14096)' "$tmpdir/wrong-malloc-query-count.log"
+
+printf 'Benchmark log validator accepts CRLF logs and rejects setup/query/early-stop, zero-block, wrong-count, and missing-output cases.\n'
