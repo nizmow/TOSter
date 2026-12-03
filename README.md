@@ -78,6 +78,10 @@ increasing fragmentation, largest free block after fragmentation, and maximum
 simultaneous allocations. It reports aggregate timings using TOS's `_hz_200`
 counter (200 Hz, 5 ms/tick), read through `Supexec` in supervisor mode;
 individual calls are below that timer's resolution.
+
+FIFO/LIFO measurements include per-round `Supexec` clock-read overhead; compare
+those orders with each other rather than directly against the immediate-pair
+rate, which times the full loop with only two clock reads.
 The batch and fragmentation cases hold at most 16 blocks at a time to limit
 pressure on older TOS memory-descriptor pools. The maximum-live-block scenario
 is capped at 4096 allocations; a lower observed limit can reflect descriptor

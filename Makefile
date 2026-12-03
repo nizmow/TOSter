@@ -12,6 +12,7 @@ all: $(BUILD_DIR)/toster.prg
 $(BUILD_DIR)/toster.prg: src/main.c Makefile
 	mkdir -p "$(@D)"
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(APP_FLAGS) $(LDFLAGS) -o "$@" "$<" $(LDLIBS)
+
 ST_IMAGE ?= $(BUILD_DIR)/toster.st
 MFORMAT ?= mformat
 MCOPY ?= mcopy
@@ -19,6 +20,7 @@ MCOPY ?= mcopy
 st-image: $(ST_IMAGE)
 
 $(ST_IMAGE): $(BUILD_DIR)/toster.prg Makefile
+	mkdir -p "$(@D)"
 	rm -f "$@.tmp"
 	truncate -s 737280 "$@.tmp"
 	$(MFORMAT) -i "$@.tmp" -f 720 ::

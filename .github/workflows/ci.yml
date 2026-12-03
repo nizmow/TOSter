@@ -38,44 +38,11 @@ jobs:
           --console-log build/neost-console.log --no-disk
           /opt/neost/usr/roms/etos192us.img
 
+      - name: Test benchmark log checker
+        run: bash scripts/test-neost-log-checker
+
       - name: Check benchmark results
-        shell: bash
-        run: |
-          log=build/neost-console.log
-          required=(
-            'GEMDOS version: 0.20'
-            'Immediate Malloc(32)/Mfree pairs:'
-            'FIFO allocation:'
-            'FIFO freeing:'
-            'LIFO allocation:'
-            'LIFO freeing:'
-            'Deterministic randomized Malloc/Mfree:'
-            'Fragmented heap (0 holes):'
-            'Fragmented heap (2 holes):'
-            'Fragmented heap (4 holes):'
-            'Fragmented heap (8 holes):'
-            'Largest free block before holes:'
-            'Maximum simultaneously allocated minimum-size blocks:'
-            'Mfree failures while releasing blocks: 0; retry failures: 0'
-            'Heap restored to starting largest block: yes'
-            'Returning to desktop.'
-          )
-          for marker in "${required[@]}"; do
-            if ! grep -Fq "$marker" "$log"; then
-              echo "Missing benchmark output: $marker" >&2
-              cat "$log" >&2
-              exit 1
-            fi
-          done
-          for order in FIFO LIFO; do
-            grep -Eq "^${order} allocation: .*8192 call attempts" "$log"
-            grep -Eq "^${order} freeing: .*8192 call attempts" "$log"
-          done
-          if grep -Eq 'allocation failures: [1-9][0-9]*|Mfree failures: [1-9][0-9]*|timed Mfree failures: [1-9][0-9]*|cleanup failures: [1-9][0-9]*|retry failures: [1-9][0-9]*|hole-free failures: [1-9][0-9]*' "$log"; then
-            echo 'Benchmark reported an allocation or free failure:' >&2
-            cat "$log" >&2
-            exit 1
-          fi
+        run: bash scripts/check-neost-log build/neost-console.log
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4

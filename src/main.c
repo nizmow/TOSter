@@ -197,6 +197,7 @@ static int benchmark_randomized(void)
     unsigned long allocation_failures = 0;
     unsigned long free_failures = 0;
     unsigned long cleanup_failures = 0;
+    unsigned long operations = 0;
     unsigned long i;
     uint32_t start;
 
@@ -208,6 +209,7 @@ static int benchmark_randomized(void)
     for (i = 0; i < RANDOM_OPERATIONS; ++i) {
         unsigned int index =
             (unsigned int)(next_random(&state) % BATCH_SIZE);
+        ++operations;
 
         if (random_slots[index] != NULL) {
             if (Mfree(random_slots[index]) == 0) {
@@ -216,6 +218,7 @@ static int benchmark_randomized(void)
                 ++free_successes;
             } else {
                 ++free_failures;
+                break;
             }
         } else {
             long size = 16L + (long)(next_random(&state) & 0xffUL);
@@ -246,7 +249,7 @@ static int benchmark_randomized(void)
             }
         }
         report_rate("Deterministic randomized Malloc/Mfree",
-                    ticks, RANDOM_OPERATIONS, "operations", "operation");
+                    ticks, operations, "operations", "operation");
     }
 
     printf("  peak live blocks: %lu; successful allocations: %lu; "
@@ -367,19 +370,37 @@ static int benchmark_fragmented_heap(void)
     return 1;
 }
 
-static int report_largest_block_after_fragmentation(void)
+static int report_largest_block_after_fragmentation(long starting_largest)
 {
     unsigned int i;
     unsigned int allocated = 0;
     unsigned int holes = 0;
     unsigned long hole_free_failures = 0;
     unsigned long cleanup_failures;
+    unsigned long hole_request_bytes;
+    long block_size = FRAGMENT_BLOCK_SIZE;
     long before_holes;
     long largest;
     long after_cleanup;
 
+    if (starting_largest > 0) {
+        block_size = starting_largest / (2L * BATCH_SIZE);
+        if (block_size < FRAGMENT_BLOCK_SIZE) {
+            block_size = FRAGMENT_BLOCK_SIZE;
+        }
+    }
+    if (starting_largest < 0) {
+        printf("Largest-block scenario: starting query failed (%ld); "
+               "using %ld-byte requests\n",
+               starting_largest, block_size);
+    } else {
+        printf("Largest-block scenario: starting largest block %ld bytes; "
+               "%u requests of %ld bytes\n",
+               starting_largest, BATCH_SIZE, block_size);
+    }
+
     for (i = 0; i < BATCH_SIZE; ++i) {
-        long address = Malloc(FRAGMENT_BLOCK_SIZE);
+        long address = Malloc(block_size);
 
         if (address <= 0) {
             cleanup_failures = release_batch(allocated);
@@ -391,13 +412,21 @@ static int report_largest_block_after_fragmentation(void)
         batch[i] = (void *)address;
         ++allocated;
     }
+    printf("  setup requested %lu bytes across %u blocks\n",
+           (unsigned long)allocated * (unsigned long)block_size, allocated);
 
     before_holes = Malloc(-1L);
     if (before_holes < 0) {
-        printf("Largest-block scenario: pre-fragmentation query failed (%ld)\n",
+        printf("Largest-block scenario: pre-hole query failed (%ld)\n",
                before_holes);
-        return release_batch(allocated) == 0;
+        cleanup_failures = release_batch(allocated);
+        if (cleanup_failures != 0) {
+            printf("  cleanup failures after query failure: %lu\n",
+                   cleanup_failures);
+        }
+        return cleanup_failures == 0;
     }
+    printf("Largest free block before holes: %ld bytes\n", before_holes);
 
     for (i = 0; i < allocated; i += 2U) {
         if (Mfree(batch[i]) == 0) {
@@ -408,14 +437,15 @@ static int report_largest_block_after_fragmentation(void)
         }
     }
 
+    hole_request_bytes = (unsigned long)holes * (unsigned long)block_size;
     largest = Malloc(-1L);
     if (largest < 0) {
-        printf("Largest block after fragmentation: query failed (%ld)\n",
+        printf("Largest free block after fragmentation: query failed (%ld)\n",
                largest);
     } else {
-        printf("Largest free block before holes: %ld bytes; after "
-               "fragmentation (%u holes): %ld bytes\n",
-               before_holes, holes, largest);
+        printf("Largest free block after fragmentation (%u holes): %ld bytes; "
+               "freed-hole requests: %lu bytes\n",
+               holes, largest, hole_request_bytes);
     }
     if (hole_free_failures != 0) {
         printf("  hole-free failures: %lu\n", hole_free_failures);
@@ -472,19 +502,25 @@ static int report_maximum_live_blocks(void)
 
     printf("Maximum simultaneously allocated minimum-size blocks: %lu\n",
            blocks);
+    if (largest_while_allocated < 0) {
+        printf("  Largest free block while held: query failed (%ld)\n",
+               largest_while_allocated);
+    } else {
+        printf("  Largest free block while held: %ld bytes\n",
+               largest_while_allocated);
+    }
     if (blocks == MAX_LIVE_BLOCKS) {
         printf("  safety cap reached; result is at least %lu blocks\n",
                blocks);
     } else {
-        printf("  allocation stopped with result %ld; largest block while "
-               "held: %ld bytes\n",
-               allocation_result, largest_while_allocated);
+        printf("  allocation stopped with result %ld\n", allocation_result);
     }
     printf("  Mfree failures while releasing blocks: %lu; "
            "retry failures: %lu\n",
            free_failures, cleanup_failures);
     return cleanup_failures == 0;
 }
+
 
 int main(void)
 {
@@ -535,7 +571,8 @@ int main(void)
         safe_to_continue = benchmark_fragmented_heap();
     }
     if (safe_to_continue) {
-        safe_to_continue = report_largest_block_after_fragmentation();
+        safe_to_continue =
+            report_largest_block_after_fragmentation(initial_largest);
     }
     if (safe_to_continue) {
         safe_to_continue = report_maximum_live_blocks();
