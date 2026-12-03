@@ -1,8 +1,8 @@
 # TOSter
 
-**Putting TOS under heat.** TOSter is an Atari ST benchmarking application
-written in C. The current build runs GEMDOS `Malloc`/`Mfree` benchmarks; the
-other subsystem benchmarks in the goals table are planned.
+**Putting TOS under heat!**
+TOSter is an Atari ST benchmarking application written in C.
+This benchmark differs from many others with a focus on kernel performance rather than just GEM/AES or raw hardware throughput, so differences between TOS versions and alternative operating systems (eg: MagiC, MiNT) are by design.
 
 API references, source notes, and compatibility caveats are collected in
 [docs/reference](docs/reference/README.md).
