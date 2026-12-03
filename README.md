@@ -1,8 +1,8 @@
 # TOSter
 
-**Putting TOS under heat.** TOSter is an Atari ST benchmark app. The initial
-scope is the toolchain and a small C program; benchmark implementations come
-next.
+**Putting TOS under heat.** TOSter is an Atari ST benchmarking application
+written in C. The current build runs GEMDOS `Malloc`/`Mfree` benchmarks; the
+other subsystem benchmarks in the goals table are planned.
 
 API references, source notes, and compatibility caveats are collected in
 [docs/reference](docs/reference/README.md).
@@ -70,4 +70,8 @@ increasing fragmentation, largest free block after fragmentation, and maximum
 simultaneous allocations. It reports aggregate timings using TOS's `_hz_200`
 counter (200 Hz, 5 ms/tick), read through `Supexec` in supervisor mode;
 individual calls are below that timer's resolution.
-The text output pauses for a key before returning to the desktop.
+The batch and fragmentation cases hold at most 16 blocks at a time to limit
+pressure on older TOS memory-descriptor pools. The maximum-live-block scenario
+is capped at 4096 allocations; a lower observed limit can reflect descriptor
+capacity as well as available RAM.
+The report waits for one key via GEMDOS `Cnecin` before returning to the desktop.
