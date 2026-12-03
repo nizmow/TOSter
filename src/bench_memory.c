@@ -29,10 +29,20 @@
 #define MALLOC_QUERY_MAX_HOLES 6U
 #define MALLOC_QUERY_MIN_RUN (2U * MALLOC_QUERY_MAX_HOLES + 1U)
 /*
- * Atari ST system variable _p_cookies sits at address 0x5a0 in protected low
- * RAM. It points to the "cookie jar": a table of 4-character ASCII tags used
- * by TOS extensions and alternative kernels to advertise themselves.
+ * Atari ST system variables in protected low RAM ($0000-$07FF):
+ * - _sysbase (0x4f2) points to the OSHEADER structure and has been initialized
+ *   on both cold and warm resets since TOS 1.00. Its second 16-bit word
+ *   (offset +2) is os_version (e.g. 0x0104 for TOS 1.04, 0x0106 for TOS 1.06).
+ * - _p_cookies (0x5a0) points to the "cookie jar": a table of 4-character
+ *   ASCII tags used by TOS 1.06+, EmuTOS, MagiC, and FreeMiNT to advertise
+ *   features. Stock TOS 1.00-1.04 predate the cookie jar and do not clear
+ *   0x5a0 on warm reset, so we only dereference _p_cookies when os_version or
+ *   GEMDOS Sversion() confirms a cookie-aware environment.
  */
+#define SYSBASE_PTR_ADDR 0x4f2UL
+#define TOS_VERSION_1_00 0x0100U
+#define TOS_VERSION_1_06 0x0106U
+#define GEMDOS_VERSION_0_15 0x0015U
 #define COOKIE_JAR_PTR_ADDR 0x5a0UL
 #define COOKIE_MAGX 0x4d616758UL /* "MagX" in big-endian ASCII (MagiC OS) */
 #define COOKIE_MINT 0x4d694e54UL /* "MiNT" in big-endian ASCII (FreeMiNT) */
@@ -377,39 +387,82 @@ static int benchmark_fragmented_heap(void)
 }
 
 enum kernel_footprint_kind {
-    KERNEL_FOOTPRINT_TOS = 0,
-    KERNEL_FOOTPRINT_MAGIC = 1,
-    KERNEL_FOOTPRINT_MINT = 2
+    KERNEL_FOOTPRINT_UNKNOWN = 0,
+    KERNEL_FOOTPRINT_TOS = 1,
+    KERNEL_FOOTPRINT_MAGIC = 2,
+    KERNEL_FOOTPRINT_MINT = 3
 };
 
 /*
- * Inspect the Atari cookie jar in 68000 Supervisor Mode (called via Supexec).
+ * Read OSHEADER.os_version via _sysbase (0x4f2) in 68000 Supervisor Mode.
  *
  * Low RAM ($0000-$07FF) is hardware-protected against User Mode access on the
- * Atari ST; reading address 0x5a0 directly from normal C code causes a Bus
- * Error. Walking the jar inside Supexec also stays safe if FreeMiNT memory
- * protection is active.
+ * Atari ST; reading 0x4f2 directly from normal C code causes a Bus Error.
+ * Unlike _p_cookies, _sysbase has existed and been reset-safe since TOS 1.00.
  */
-static long detect_kernel_footprint_supervisor(void)
+static long read_os_version_supervisor(void)
+{
+    uintptr_t sysbase_addr = *(volatile uintptr_t *)SYSBASE_PTR_ADDR;
+    const volatile uint16_t *os_header;
+
+    /*
+     * On the Motorola 68000, reading a 16-bit word from an odd memory address
+     * triggers a hardware Address Error exception, so reject NULL or odd
+     * pointers before dereferencing.
+     */
+    if (sysbase_addr == 0U || (sysbase_addr & 1U) != 0U) {
+        return -1L;
+    }
+    os_header = (const volatile uint16_t *)sysbase_addr;
+    /*
+     * OSHEADER begins with two 16-bit words:
+     *   os_header[0] = os_entry (branch instruction to startup code)
+     *   os_header[1] = os_version (e.g. 0x0100, 0x0104, 0x0106, 0x0206)
+     */
+    return (long)os_header[1];
+}
+
+/*
+ * Return the active GEMDOS version ordered as (major << 8) | minor so normal
+ * integer comparisons work (e.g. 0.15 -> 0x0015, 0.19 -> 0x0019, 0.20 -> 0x0020).
+ * Sversion() returns the two bytes swapped (minor in the high byte, major low).
+ */
+static unsigned int read_gemdos_version(void)
+{
+    unsigned short raw = (unsigned short)Sversion();
+    unsigned int major = raw & 0xffU;
+    unsigned int minor = (raw >> 8) & 0xffU;
+
+    return (major << 8) | minor;
+}
+
+/*
+ * Scan the Atari cookie jar in 68000 Supervisor Mode (called via Supexec).
+ *
+ * Call this ONLY after confirming a cookie-aware environment (TOS 1.06+,
+ * EmuTOS, MagiC, or FreeMiNT). Stock TOS 1.00-1.04 do not clear _p_cookies on
+ * warm reset, so a stale pointer left by a pre-reset installer could bus-error
+ * if dereferenced here.
+ */
+static long scan_cookie_jar_supervisor(void)
 {
     /*
-     * volatile tells GCC not to cache or optimize away this hardware/OS memory
-     * read. uintptr_t is an unsigned integer type wide enough to hold a memory
-     * address (32 bits on Atari 68000).
+     * volatile tells GCC not to cache or optimize away this OS memory read.
+     * uintptr_t is an unsigned integer wide enough to hold a 32-bit address.
      */
     uintptr_t jar_addr = *(volatile uintptr_t *)COOKIE_JAR_PTR_ADDR;
-    const volatile uint32_t *jar = (const volatile uint32_t *)jar_addr;
+    const volatile uint32_t *jar;
     unsigned int entries = 0;
     int saw_magx = 0;
 
-    /*
-     * TOS 1.00-1.04 predate the cookie jar, so _p_cookies is 0 (NULL) unless
-     * a TSR installed one. No cookie jar means plain Atari TOS.
-     */
-    if (jar == NULL) {
+    if (jar_addr == 0U) {
         return (long)KERNEL_FOOTPRINT_TOS;
     }
+    if ((jar_addr & 1U) != 0U) {
+        return (long)KERNEL_FOOTPRINT_UNKNOWN;
+    }
 
+    jar = (const volatile uint32_t *)jar_addr;
     /*
      * Each entry is a pair of 32-bit values: jar[0] is the 4-byte ASCII tag
      * and jar[1] is its value. A tag of 0 marks the end of the table.
@@ -427,25 +480,53 @@ static long detect_kernel_footprint_supervisor(void)
         ++entries;
     }
 
+    /* If we hit our cap without finding the 0 terminator, do not trust it. */
+    if (entries == COOKIE_JAR_MAX_ENTRIES && jar[0] != 0UL) {
+        return (long)KERNEL_FOOTPRINT_UNKNOWN;
+    }
+
     return (long)(saw_magx ? KERNEL_FOOTPRINT_MAGIC : KERNEL_FOOTPRINT_TOS);
 }
 
 /*
  * Return the known contiguous address spacing for FRAGMENT_BLOCK_SIZE (256 B)
  * allocations on the active kernel, or 0 when the kernel's allocation
- * footprint cannot be predicted without configuration-specific knowledge.
+ * footprint cannot be predicted safely.
  *
- * - Standard Atari TOS / EmuTOS keep Memory Descriptors (MDs) outside user
- *   RAM, so adjacent 256-byte allocations are spaced by exactly 256 bytes.
- * - MagiC places a 16-byte inline MCB header before each block (272 bytes).
- * - FreeMiNT rounds Malloc() up to a kernel quantum/page size that varies by
- *   machine and memory-protection setup, so we treat its footprint as unknown.
+ * - Positively identified stock early TOS (os_version 1.00-1.04 and GEMDOS
+ *   <= 0.15): uses external MDs (256 B) directly without touching _p_cookies.
+ * - Cookie-aware environments (os_version >= 1.06 OR GEMDOS > 0.15, which
+ *   includes TOS 1.06+/2.x/3.x/4.x, EmuTOS 192K with GEMDOS 0.20, and MagiC
+ *   or FreeMiNT booted over TOS 1.04): scans _p_cookies to distinguish
+ *   TOS/EmuTOS (256 B), MagiC (272 B with 16-byte inline MCB), and FreeMiNT
+ *   (unknown, since its quantum/page size depends on configuration).
+ * - Unrecognized or invalid OS headers: skips _p_cookies and returns 0.
  */
 static uintptr_t detect_expected_block_footprint(const char **kernel_name_out)
 {
-    enum kernel_footprint_kind kind =
-        (enum kernel_footprint_kind)Supexec(detect_kernel_footprint_supervisor);
+    long os_version_raw = Supexec(read_os_version_supervisor);
+    unsigned int gemdos_ver = read_gemdos_version();
+    unsigned int os_version;
+    enum kernel_footprint_kind kind;
 
+    if (os_version_raw < 0) {
+        *kernel_name_out = "unknown";
+        return 0U;
+    }
+    os_version = (unsigned int)os_version_raw;
+
+    if (os_version >= TOS_VERSION_1_00 && os_version < TOS_VERSION_1_06 &&
+        gemdos_ver <= GEMDOS_VERSION_0_15) {
+        *kernel_name_out = "TOS 1.00-1.04";
+        return (uintptr_t)FRAGMENT_BLOCK_SIZE;
+    }
+
+    if (os_version < TOS_VERSION_1_06 && gemdos_ver <= GEMDOS_VERSION_0_15) {
+        *kernel_name_out = "unknown";
+        return 0U;
+    }
+
+    kind = (enum kernel_footprint_kind)Supexec(scan_cookie_jar_supervisor);
     switch (kind) {
     case KERNEL_FOOTPRINT_MAGIC:
         *kernel_name_out = "MagiC";
@@ -454,9 +535,12 @@ static uintptr_t detect_expected_block_footprint(const char **kernel_name_out)
         *kernel_name_out = "MiNT";
         return 0U;
     case KERNEL_FOOTPRINT_TOS:
-    default:
         *kernel_name_out = "TOS/EmuTOS";
         return (uintptr_t)FRAGMENT_BLOCK_SIZE;
+    case KERNEL_FOOTPRINT_UNKNOWN:
+    default:
+        *kernel_name_out = "unknown";
+        return 0U;
     }
 }
 
@@ -572,9 +656,8 @@ static int time_malloc_query_sample(unsigned int holes)
 static int benchmark_malloc_query(void)
 {
     static const unsigned int hole_steps[] = { 2U, 4U, 6U };
-    const char *kernel_name = "TOS/EmuTOS";
-    uintptr_t expected_footprint =
-        detect_expected_block_footprint(&kernel_name);
+    const char *kernel_name = "unknown";
+    uintptr_t expected_footprint = 0U;
     unsigned int i;
     unsigned int allocated = 0;
     unsigned int best_start = 0;
@@ -612,54 +695,60 @@ static int benchmark_malloc_query(void)
         return cleanup_failures == 0;
     }
 
-    /* Step 2: Sort in place and inspect physical spacing & verified run. */
-    sort_pointers_by_address(batch, allocated);
-    if (allocated > 0) {
-        unsigned int cur_start = 0;
-        unsigned int cur_len = 1;
+    /*
+     * Step 2: Always measure the 0-hole baseline first, before any OS-specific
+     * cookie or layout inspection, so the baseline is completely independent.
+     */
+    baseline_ok = time_malloc_query_sample(0U);
 
-        best_start = 0;
-        best_len = 1;
-        for (i = 0; i + 1U < allocated; ++i) {
-            uintptr_t gap =
-                (uintptr_t)batch[i + 1U] - (uintptr_t)batch[i];
+    if (baseline_ok) {
+        /* Step 3: Detect kernel footprint, sort in place, and verify run. */
+        expected_footprint = detect_expected_block_footprint(&kernel_name);
+        sort_pointers_by_address(batch, allocated);
+        if (allocated > 0) {
+            unsigned int cur_start = 0;
+            unsigned int cur_len = 1;
 
-            if (i == 0 || gap < min_spacing) {
-                min_spacing = gap;
-            }
-            if (i == 0 || gap > max_spacing) {
-                max_spacing = gap;
-            }
+            best_start = 0;
+            best_len = 1;
+            for (i = 0; i + 1U < allocated; ++i) {
+                uintptr_t gap =
+                    (uintptr_t)batch[i + 1U] - (uintptr_t)batch[i];
 
-            if (expected_footprint != 0U && gap == expected_footprint) {
-                ++cur_len;
-                if (cur_len > best_len) {
-                    best_start = cur_start;
-                    best_len = cur_len;
+                if (i == 0 || gap < min_spacing) {
+                    min_spacing = gap;
                 }
-            } else {
-                cur_start = i + 1U;
-                cur_len = 1;
+                if (i == 0 || gap > max_spacing) {
+                    max_spacing = gap;
+                }
+
+                if (expected_footprint != 0U && gap == expected_footprint) {
+                    ++cur_len;
+                    if (cur_len > best_len) {
+                        best_start = cur_start;
+                        best_len = cur_len;
+                    }
+                } else {
+                    cur_start = i + 1U;
+                    cur_len = 1;
+                }
             }
         }
-    }
 
-    if (expected_footprint != 0U) {
-        output_printf("Malloc(-1) layout: kernel %s; expected footprint "
-                      "%lu bytes; verified run %u/%u blocks "
-                      "(observed spacing: %lu..%lu bytes)",
-                      kernel_name, (unsigned long)expected_footprint,
-                      best_len, allocated, (unsigned long)min_spacing,
-                      (unsigned long)max_spacing);
-    } else {
-        output_printf("Malloc(-1) layout: kernel %s; expected footprint "
-                      "unknown (observed spacing: %lu..%lu bytes)",
-                      kernel_name, (unsigned long)min_spacing,
-                      (unsigned long)max_spacing);
+        if (expected_footprint != 0U) {
+            output_printf("Malloc(-1) layout: kernel %s; expected footprint "
+                          "%lu bytes; verified run %u/%u blocks "
+                          "(observed spacing: %lu..%lu bytes)",
+                          kernel_name, (unsigned long)expected_footprint,
+                          best_len, allocated, (unsigned long)min_spacing,
+                          (unsigned long)max_spacing);
+        } else {
+            output_printf("Malloc(-1) layout: kernel %s; expected footprint "
+                          "unknown (observed spacing: %lu..%lu bytes)",
+                          kernel_name, (unsigned long)min_spacing,
+                          (unsigned long)max_spacing);
+        }
     }
-
-    /* Step 3: Always measure the 0-hole baseline on this batch. */
-    baseline_ok = time_malloc_query_sample(0U);
 
     /*
      * Step 4: Only run the fragmented levels (2, 4, 6 holes) if the baseline
