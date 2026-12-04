@@ -63,6 +63,7 @@ for failure in \
     'query failures: 1' \
     'open failures: 1 (last err -33)' \
     'close failures: 1' \
+    'Fopen/Fclose read-only pairs: setup Dcreate(C:\TOSTER.TMP) failed (-36); refusing to use existing or unwritable directory' \
     'Fopen/Fclose read-only pairs: setup Fcreate(C:\TOSTER.TMP\TOSTOPEN.DAT) failed (-36)' \
     'Mfree failures: 1' \
     'timed Mfree failures: 1' \

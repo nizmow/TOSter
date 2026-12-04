@@ -38,8 +38,8 @@ int bench_fs_fopen_close(struct bench_ctx *ctx)
     const char *scratch_dir = ctx->report->env.scratch_dir;
     char file_path[BENCH_PATH_MAX + 20U];
     long handle;
+    long dir_err;
     long written;
-    int created_dir = 0;
     unsigned long attempts = 0;
     unsigned long pairs = 0;
     unsigned long open_failures = 0;
@@ -65,13 +65,18 @@ int bench_fs_fopen_close(struct bench_ctx *ctx)
              scratch_dir, FOPEN_TEST_FILENAME);
 
     /*
-     * Create our dedicated scratch directory. If it already exists from a
-     * prior interrupted run, Dcreate() returns EACCDN (-36); we leave
-     * created_dir = 0 so cleanup removes only our test file, not an existing
-     * directory we did not create.
+     * Require creating a brand-new scratch directory so we never truncate or
+     * delete pre-existing files inside an existing TOSTER.TMP directory.
      */
-    if (Dcreate(scratch_dir) == 0L) {
-        created_dir = 1;
+    dir_err = Dcreate(scratch_dir);
+    if (dir_err != 0L) {
+        output_printf("Fopen/Fclose read-only pairs: setup Dcreate(%s) failed "
+                      "(%ld); refusing to use existing or unwritable directory",
+                      scratch_dir, dir_err);
+        bench_record_fail(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fopen/Fclose read-only pairs",
+                          "Dcreate scratch dir failed");
+        return 1;
     }
 
     /* Populate a deterministic 1024-byte file so directory + FAT entries exist. */
@@ -83,7 +88,7 @@ int bench_fs_fopen_close(struct bench_ctx *ctx)
     if (handle < 0L) {
         output_printf("Fopen/Fclose read-only pairs: setup Fcreate(%s) failed (%ld)",
                       file_path, handle);
-        if (created_dir && Ddelete(scratch_dir) != 0L) {
+        if (Ddelete(scratch_dir) != 0L) {
             ++cleanup_failures;
         }
         bench_record_fail(ctx, BENCH_SUBSYS_FILESYSTEM,
@@ -100,7 +105,7 @@ int bench_fs_fopen_close(struct bench_ctx *ctx)
         if (Fdelete(file_path) != 0L) {
             ++cleanup_failures;
         }
-        if (created_dir && Ddelete(scratch_dir) != 0L) {
+        if (Ddelete(scratch_dir) != 0L) {
             ++cleanup_failures;
         }
         bench_record_fail(ctx, BENCH_SUBSYS_FILESYSTEM,
@@ -130,7 +135,7 @@ int bench_fs_fopen_close(struct bench_ctx *ctx)
     if (Fdelete(file_path) != 0L) {
         ++cleanup_failures;
     }
-    if (created_dir && Ddelete(scratch_dir) != 0L) {
+    if (Ddelete(scratch_dir) != 0L) {
         ++cleanup_failures;
     }
 

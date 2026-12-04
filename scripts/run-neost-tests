@@ -2,12 +2,14 @@
 """Run TOSter headless under NeoST using neost_mcp.core.
 
 Drives NeoST's --server mode dynamically (no fixed --frames guess):
-1. Mounts a cloned 8 MiB Atari AHDI FAT16 ACSI hard disk image as C: and the
-   build directory as GEMDOS D:, launching D:\\TOSTER.PRG with scratch=C:\\.
+1. Stages TOSTER.PRG and a test TOSTER.CFG inside an isolated temporary GEMDOS
+   directory (never modifying or deleting any user TOSTER.CFG in --build-dir),
+   and mounts a cloned 8 MiB Atari AHDI FAT16 ACSI hard disk image as C:.
 2. Steps in chunks until TOSter writes its end-of-run prompt to TOSTER.LOG,
    then waits for the 640x400 monochrome Report view to finish rendering.
-3. Presses Tab to verify the interactive Report -> Log view switch produces a
-   real visual screen diff.
+3. Presses Tab and verifies TOSter stays running (exit marker absent), the
+   content and status bar change (Report -> Log view), and pressing Tab a
+   second time round-trips back to the exact Report framebuffer.
 4. Presses Space and verifies TOSter writes 'Returning to desktop.' cleanly.
 """
 
@@ -29,6 +31,8 @@ from neost_mcp.core import (
 
 SCANCODE_TAB = 0x0F
 SCANCODE_SPACE = 0x39
+# On 640x400 ST High monochrome, the bottom status bar sits at y >= 376.
+STATUS_BAR_REGION = (0, 376, 640, 400)
 
 
 def log_contains(log_path: Path, marker: str) -> bool:
@@ -64,80 +68,123 @@ def main() -> int:
     headless, app_root = acquire_headless()
     rom = resolve_rom(args.rom, app_root)
 
-    cfg_path = build_dir / "TOSTER.CFG"
-    log_path = build_dir / "TOSTER.LOG"
-    console_log = build_dir / "neost-console.log"
     run_dir = build_dir / "neost-run"
     if run_dir.exists():
         shutil.rmtree(run_dir)
+    gemdrive_dir = run_dir / "gemdrive"
+    gemdrive_dir.mkdir(parents=True, exist_ok=True)
 
-    for stale in (log_path, build_dir / "toster.log", cfg_path, console_log):
+    # Stage PRG and test config in an isolated GEMDOS mount so any user-owned
+    # TOSTER.CFG inside --build-dir is never modified or deleted.
+    shutil.copy2(prg_path, gemdrive_dir / "TOSTER.PRG")
+    (gemdrive_dir / "TOSTER.CFG").write_bytes(
+        b"log=D:\\TOSTER.LOG\r\nscratch=C:\\\r\n"
+    )
+
+    staged_log = gemdrive_dir / "TOSTER.LOG"
+    out_log = build_dir / "TOSTER.LOG"
+    console_log = build_dir / "neost-console.log"
+    for stale in (out_log, build_dir / "toster.log", console_log):
         if stale.exists():
             stale.unlink()
 
-    cfg_path.write_bytes(b"log=D:\\TOSTER.LOG\r\nscratch=C:\\\r\n")
-    try:
-        host = NeoSTHost(
-            headless,
-            rom,
-            run_dir,
-            options=[
-                "--machine", "st",
-                "--mem", "512k",
-                "--mono",
-                "--no-disk",
-                "--console-log", str(console_log),
-            ],
-            guest_root=build_dir,
-            auto=r"D:\TOSTER.PRG",
-            timeout=180.0,
+    host = NeoSTHost(
+        headless,
+        rom,
+        run_dir,
+        options=[
+            "--machine", "st",
+            "--mem", "512k",
+            "--mono",
+            "--no-disk",
+            "--console-log", str(console_log),
+        ],
+        guest_root=gemdrive_dir,
+        auto=r"D:\TOSTER.PRG",
+        timeout=180.0,
+    )
+    host.prepare_image(hd_image)
+
+    with host:
+        done_obs = host.run_until(
+            lambda _obs: log_contains(
+                staged_log, "Press any key to return to the desktop."
+            ),
+            step=60,
+            max_frames=args.max_frames,
         )
-        host.prepare_image(hd_image)
+        print(f"Benchmarks finished at frame {done_obs.frame}")
 
-        with host:
-            done_obs = host.run_until(
-                lambda _obs: log_contains(
-                    log_path, "Press any key to return to the desktop."
-                ),
-                step=60,
-                max_frames=args.max_frames,
-            )
-            print(f"Benchmarks finished at frame {done_obs.frame}")
+        report_obs = host.run_until_stable(
+            step=15, stable_steps=2, max_frames=300
+        )
+        if log_contains(staged_log, "Returning to desktop."):
+            raise RuntimeError("TOSter exited before interactive view checks")
+        report_ppm = host.screenshot("report.ppm")
+        ppm_to_png(report_ppm, build_dir / "neost-report.png")
+        print(f"Report view stable at frame {report_obs.frame}")
 
-            report_obs = host.run_until_stable(
-                step=15, stable_steps=2, max_frames=300
+        # Press Tab: must stay inside TOSter and switch Report -> Log view.
+        host.press_key(SCANCODE_TAB, frames=2)
+        log_obs = host.run_until_stable(
+            step=15, stable_steps=2, max_frames=300
+        )
+        if log_contains(staged_log, "Returning to desktop."):
+            raise RuntimeError(
+                "Pressing Tab exited TOSter instead of switching to Log view"
             )
-            report_ppm = host.screenshot("report.ppm")
-            ppm_to_png(report_ppm, build_dir / "neost-report.png")
-            print(f"Report view stable at frame {report_obs.frame}")
+        log_ppm = host.screenshot("log.ppm")
+        ppm_to_png(log_ppm, build_dir / "neost-log.png")
+        changed, bbox = diff_stats(report_ppm, log_ppm)
+        status_changed, _ = diff_stats(
+            report_ppm, log_ppm, region=STATUS_BAR_REGION
+        )
+        if changed == 0 or status_changed == 0:
+            raise RuntimeError(
+                f"Pressing Tab did not update both view and status bar "
+                f"(total={changed}, status_bar={status_changed})"
+            )
+        print(
+            f"Log view stable at frame {log_obs.frame} "
+            f"({changed} pixels changed, status_bar={status_changed}, bbox={bbox})"
+        )
 
-            host.press_key(SCANCODE_TAB, frames=2)
-            log_obs = host.run_until_stable(
-                step=15, stable_steps=2, max_frames=300
+        # Press Tab a second time: must still be inside TOSter and round-trip
+        # cleanly back to the exact Report framebuffer.
+        host.press_key(SCANCODE_TAB, frames=2)
+        roundtrip_obs = host.run_until_stable(
+            step=15, stable_steps=2, max_frames=300
+        )
+        if log_contains(staged_log, "Returning to desktop."):
+            raise RuntimeError(
+                "Second Tab exited TOSter instead of returning to Report view"
             )
-            log_ppm = host.screenshot("log.ppm")
-            ppm_to_png(log_ppm, build_dir / "neost-log.png")
-            changed, bbox = diff_stats(report_ppm, log_ppm)
-            if changed == 0:
-                raise RuntimeError(
-                    "Pressing Tab did not change the framebuffer (Report -> Log toggle failed)"
-                )
-            print(
-                f"Log view stable at frame {log_obs.frame} "
-                f"({changed} pixels changed, bbox={bbox})"
+        report_again_ppm = host.screenshot("report-again.ppm")
+        roundtrip_diff, roundtrip_bbox = diff_stats(
+            report_ppm, report_again_ppm
+        )
+        if roundtrip_diff != 0:
+            raise RuntimeError(
+                f"Tab round-trip did not restore Report view "
+                f"({roundtrip_diff} pixels differ, bbox={roundtrip_bbox})"
             )
+        print(
+            f"Tab round-trip back to Report view verified at frame "
+            f"{roundtrip_obs.frame} (0 pixels differ)"
+        )
 
-            host.press_key(SCANCODE_SPACE, frames=2)
-            exit_obs = host.run_until(
-                lambda _obs: log_contains(log_path, "Returning to desktop."),
-                step=15,
-                max_frames=600,
-            )
-            print(f"Clean exit to desktop confirmed at frame {exit_obs.frame}")
-    finally:
-        if cfg_path.exists():
-            cfg_path.unlink()
+        # Press Space: only now should TOSter exit cleanly to desktop.
+        host.press_key(SCANCODE_SPACE, frames=2)
+        exit_obs = host.run_until(
+            lambda _obs: log_contains(staged_log, "Returning to desktop."),
+            step=15,
+            max_frames=600,
+        )
+        print(f"Clean exit to desktop confirmed at frame {exit_obs.frame}")
 
+    if not staged_log.is_file():
+        raise RuntimeError(f"Expected log file was not created: {staged_log}")
+    shutil.copy2(staged_log, out_log)
     return 0
 
 
