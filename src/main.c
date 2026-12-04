@@ -333,6 +333,28 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    /*
+     * Reject unknown --suite / --only selectors with a non-zero exit code
+     * instead of silently running zero benchmarks and returning 0.
+     */
+    if (!bench_filter_has_matches(&cfg.filter)) {
+        ui_set_status("TOSter | Unknown benchmark selector");
+        if (cfg.filter.only[0] != '\0') {
+            output_printf("Error: no benchmark matches selector '%s'",
+                          cfg.filter.only);
+        } else {
+            output_printf("Error: no benchmark matches suite '%s'",
+                          cfg.filter.suite);
+        }
+        bench_list_cases();
+        output_puts("Press any key to return to the desktop.");
+        ui_wait_for_exit();
+        output_puts("Returning to desktop.");
+        output_close_log();
+        ui_shutdown();
+        return 1;
+    }
+
     if (output_is_logging()) {
         char status[128];
 

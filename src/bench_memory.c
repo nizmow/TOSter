@@ -632,6 +632,11 @@ int bench_memory_malloc_query(struct bench_ctx *ctx)
                       allocated, BATCH_SIZE, cleanup_failures);
         bench_record_fail(ctx, BENCH_SUBSYS_MEMORY, "Malloc(-1) query",
                           "setup allocation failed");
+        bench_record_skip(ctx, BENCH_SUBSYS_MEMORY,
+                          "Malloc(-1) query (0 holes)",
+                          "skipped after setup failure");
+        record_skipped_query_levels(ctx, hole_steps, step_count, 0U,
+                                    "skipped after setup failure");
         if (cleanup_failures != 0) {
             bench_record_fail(ctx, BENCH_SUBSYS_MEMORY,
                               "Malloc(-1) batch cleanup",
