@@ -2,7 +2,7 @@
 
 **Putting TOS under heat!**
 TOSter is an Atari ST benchmarking application written in C.
-This benchmark differs from many others with a focus on kernel performance rather than just GEM/AES or raw hardware throughput, so differences between TOS versions and alternative operating systems (eg: MagiC, MiNT) are by design.
+It benchmarks both the machine and its operating system, including Atari TOS and alternatives such as EmuTOS, MagiC, and MiNT.
 
 API references, source notes, and compatibility caveats are collected in
 [docs/reference](docs/reference/README.md).
@@ -11,11 +11,12 @@ API references, source notes, and compatibility caveats are collected in
 
 | Status | Subsystem | Functions | Benchmark |
 | --- | --- | --- | --- |
-| ☑ | GEMDOS memory | `Malloc`, `Mfree` | Allocation/deallocation latency |
+| ☑ | GEMDOS memory | `Malloc`, `Mfree` | Allocation and freeing latency |
 | ☐ | GEMDOS memory | `Mxalloc` | ST-RAM versus TT-RAM allocation |
 | ☐ | GEMDOS memory | `Mshrink` | Block resizing |
-| ☑ | GEMDOS memory | `Malloc(-1)` | Free-list traversal |
-| ☑ | GEMDOS memory | `Malloc`, `Mfree` | Fragmentation and coalescing performance |
+| ☑ | GEMDOS memory | `Malloc(-1)` | Largest free block query time |
+| ☑ | GEMDOS memory | `Malloc`, `Mfree` | Allocation under fragmentation |
+| ☑ | GEMDOS memory | `Malloc`, `Mfree`, `Malloc(-1)` | Largest free block after fragmentation |
 | ☑ | GEMDOS memory | `Malloc` | Maximum simultaneous allocations |
 | ☐ | GEMDOS filesystem | `Fopen`, `Fclose` | File opening overhead |
 | ☐ | GEMDOS filesystem | `Fcreate`, `Fdelete` | Small-file creation/deletion |
@@ -24,9 +25,9 @@ API references, source notes, and compatibility caveats are collected in
 | ☐ | GEMDOS filesystem | `Fsfirst`, `Fsnext` | Directory enumeration |
 | ☐ | GEMDOS filesystem | `Dcreate`, `Ddelete` | Directory operations |
 | ☐ | GEMDOS process | `Pexec` | Process loading and execution |
-| ☐ | GEMDOS syscall | `Sversion` | Basic trap dispatch overhead |
+| ☐ | GEMDOS syscall | `Sversion` | Version query overhead |
 | ☐ | BIOS | `Rwabs` | Sector throughput |
-| ☐ | XBIOS | `Physbase`, `Getrez` | Basic trap dispatch overhead |
+| ☐ | XBIOS | `Physbase`, `Getrez` | Screen information query overhead |
 | ☐ | VDI | `vro_cpyfm` | Screen-to-screen and RAM-to-screen copying |
 | ☐ | VDI | `v_gtext`, `v_pline`, `vr_recfl` | Drawing primitives |
 | ☐ | VDI | `vq_extnd` | Non-rendering call overhead |

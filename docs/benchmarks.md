@@ -1,188 +1,107 @@
 # Benchmark details
 
-This guide describes the workloads and measurements listed in the README
-overview table.
+This guide covers the benchmarks you can run in TOSter today. They test how
+GEMDOS, the part of TOS that provides services to programs, hands out and
+takes back memory.
 
 ## GEMDOS memory
 
-### `Malloc`, `Mfree` — Allocation/deallocation latency
+### `mem.immediate` — Immediate allocation and freeing
 
-Measures immediate allocation/free pairs, batch allocation followed by FIFO or
-LIFO frees, and deterministic randomized allocation/free sequences.
+TOSter uses `Malloc` to ask for a 32-byte block and `Mfree` to give it back,
+then repeats the pair 4,096 times. This shows how much time a program spends
+asking TOS for small, short-lived pieces of memory.
 
-### `Mxalloc` — ST-RAM versus TT-RAM allocation
+### `mem.batch` — Batch allocation and free order
 
-Requests memory from ST-RAM and TT-RAM to compare pool availability and
-allocation latency.
+TOSter allocates batches of sixteen 64-byte blocks and times allocation and
+freeing separately. It frees blocks in the order they were allocated (FIFO)
+in one pass and in reverse order (LIFO) in the other. Programs don't always
+give memory back in the same order, so this test shows whether that order
+affects how much work TOS has to do.
 
-### `Mshrink` — Block resizing
+### `mem.random` — Mixed allocations and frees
 
-Shrinks allocated blocks and measures resize latency and whether the released
-memory can be reused by later allocations.
+TOSter times a repeatable sequence of 8,192 allocations and frees using
+differently sized blocks across 16 slots. A slot can hold a block while other
+slots change.
+This models a program juggling several pieces of memory, rather than asking
+for one block and giving it back right away.
 
-### `Malloc(-1)` — Free-list traversal
+### `mem.fragment` — Allocation under fragmentation
 
-Returns the largest available free block without allocating memory. TOSter
-allocates a single 16-block batch of 256-byte blocks, times a 0-hole baseline
-of 4096 `Malloc(-1)` calls with one `_hz_200` start/end pair, sorts the
-pointers by address, and verifies a contiguous run of at least 13 blocks
-matching the active kernel's known allocation footprint (256 bytes on standard
-TOS/EmuTOS with external memory descriptors; 272 bytes on MagiC with inline
-16-byte MCB headers). Inside that verified run it progressively frees two
-strictly interior blocks per step (2, 4, and 6 fenced holes on the same heap
-layout), reporting query latency versus holes introduced. If the kernel
-footprint is unknown (such as FreeMiNT) or no 13-block verified run is found,
-TOSter keeps the 0-hole baseline, logs the observed pointer spacing, and skips
-the fragmented samples rather than reporting an unverified hole count.
+TOSter allocates sixteen 256-byte blocks, then frees selected blocks to leave
+gaps. It times 2,048 allocation/free pairs using 512-byte requests, which are
+larger than any one of the original blocks. The four setups free 0, 2, 4, or
+8 blocks. This shows what a program pays to get memory when there are lots of
+small gaps that may not be big enough for what it needs.
 
-### `Malloc`, `Mfree` — Fragmentation and coalescing
+### `mem.query` — Largest free block query time
 
-Allocates blocks, frees alternating blocks to create holes, then times larger
-probe allocations that cannot fit in those holes. Varying the hole count shows
-how fragmentation affects allocation search and the largest free block.
+`Malloc(-1)` asks TOS for the size of the largest free block without reserving
+memory. A program can use this to find out whether there is room for a large
+buffer in one piece; the benchmark shows how long that question takes to
+answer as gaps are added.
 
-### `Malloc` — Maximum simultaneous allocations
+TOSter starts with sixteen 256-byte allocations and times 4,096 queries before
+making any new holes. It checks for at least 13 neighboring blocks using the
+expected spacing for the operating system: 256 bytes on standard TOS and
+EmuTOS, or 272 bytes on MagiC, which stores bookkeeping next to each block.
+In that run it frees blocks with a still-allocated neighbor on each side,
+timing another 4,096 queries at each of 2, 4, and 6 new holes. If the spacing
+is unknown (as on FreeMiNT) or fewer than 13 neighboring blocks are found,
+TOSter reports the baseline and skips the hole timings.
 
-Repeatedly allocates minimum-size blocks and records how many can be held at
-once. The run is capped at 4096 blocks; the limit can reflect memory-descriptor
-capacity as well as available RAM.
+### `mem.largest` — Largest free block after fragmentation
 
-## GEMDOS filesystem
+TOSter allocates sixteen blocks sized from the starting largest free block.
+It reports the largest available block before freeing every other allocation,
+after those frees, and after releasing the rest. This measures block size,
+not speed or whether any particular gaps joined. Even with plenty of free
+RAM in total, a program can still fail to get one large piece if that RAM is
+spread across smaller gaps.
 
-### `Fopen`, `Fclose` — File opening overhead
+### `mem.maxlive` — Maximum simultaneous allocations
 
-Opens and closes an existing file repeatedly to measure per-operation
-overhead.
-
-### `Fcreate`, `Fdelete` — Small-file creation/deletion
-
-Creates and deletes small files to measure filesystem metadata-operation cost.
-
-### `Fread`, `Fwrite` — Sequential and random I/O
-
-Compares sequential and deterministic random reads and writes over a test file.
-
-### `Fseek` — Seeking within large files
-
-Measures seek latency at selected offsets within a large file.
-
-### `Fsfirst`, `Fsnext` — Directory enumeration
-
-Enumerates matching directory entries and records elapsed time and entry count.
-
-### `Dcreate`, `Ddelete` — Directory operations
-
-Creates and removes directories to measure directory-operation latency.
-
-## GEMDOS process
-
-### `Pexec` — Process loading and execution
-
-Measures the end-to-end time to load and execute a child program.
-
-## GEMDOS syscall
-
-### `Sversion` — Basic trap dispatch overhead
-
-Repeats `Sversion` calls and aggregates their trap-dispatch overhead.
-
-## BIOS
-
-### `Rwabs` — Sector throughput
-
-Transfers sectors through BIOS and reports read/write throughput.
-
-## XBIOS
-
-### `Physbase`, `Getrez` — Basic trap dispatch overhead
-
-Repeats screen-base and resolution queries to measure XBIOS call overhead
-without rendering.
-
-## VDI
-
-### `vro_cpyfm` — Screen-to-screen and RAM-to-screen copying
-
-Copies fixed-size rectangles between screen memory and RAM, and between screen
-areas, measuring copy time and throughput.
-
-### `v_gtext`, `v_pline`, `vr_recfl` — Drawing primitives
-
-Draws fixed text, line, and filled-rectangle workloads and measures their
-rendering cost.
-
-### `vq_extnd` — Non-rendering call overhead
-
-Queries extended workstation capabilities repeatedly to measure VDI call
-overhead without drawing.
-
-## AES
-
-### `wind_create`, `wind_delete` — Window management
-
-Creates and deletes windows with fixed attributes and geometry to measure
-window-management overhead.
-
-### `objc_draw` — Object tree rendering
-
-Draws a fixed object tree and measures the time spent rendering it.
-
-### `appl_find` — Application lookup
-
-Repeats application-name lookups to measure lookup overhead.
+TOSter keeps allocating tiny blocks until the system stops granting requests
+or the test reaches its cap of 4,096 blocks. Reaching the cap means **at least
+4,096**, not an exact maximum. TOS needs a bookkeeping entry for each block,
+so a program can run out of entries even when it still has RAM available.
 
 ## Measurement notes
 
 ### Timer resolution
 
-Timed allocation scenarios report aggregate timings using TOS's `_hz_200`
-counter (200 Hz, 5 ms/tick), read through `Supexec` in supervisor mode.
-Individual calls are below that timer's resolution.
-
-### Comparing FIFO/LIFO with immediate pairs
-
-FIFO/LIFO measurements include per-round `Supexec` clock-read overhead. Compare
-FIFO and LIFO with each other rather than directly with the immediate-pair
-rate, which times the full loop with only two clock reads.
-
-### Memory-descriptor limits
-
-The batch and fragmentation cases hold at most 16 blocks at a time to limit
-pressure on older TOS memory-descriptor pools.
+Timing cases measure groups of operations using the `_hz_200` clock, which
+ticks every 5 ms. The batch case reads the clock around each allocation and
+free phase, so its timings include repeated clock-read overhead. The
+immediate-pair case reads the clock just once before and once after its loop.
 
 ### Display, report view, logging, and partial runs
 
-When AES is available, TOSter opens a fullscreen borderless GEM window covering
-the desktop work area below the menu bar, locks screen updates and mouse
-control (`wind_update` + `graf_mouse(M_OFF)`) while benchmarks run, and renders
-live progress and word-wrapped log output via VDI (`v_gtext`). This prevents
-background desktop redraws on multitasking systems such as MagiC and MiNT, and
-restores the desktop cleanly when the window closes. If AES is not active (for
-example, when launched before GEM starts), TOSter falls back to GEMDOS console
-output and `Cnecin`.
+In GEM, TOSter shows progress and the log in a fullscreen window, then
+switches to the **Report** view. The report lists timings, byte sizes, counts,
+and which results passed, were skipped, or failed. The same summary is
+included in the log.
 
-As benchmarks run, an orchestrator collects structured metrics (latency,
-throughput, byte sizes, counts, and pass/skip/fail status) into static memory
-without using `Malloc`. When the run finishes:
-
-- The formatted **Summary Report** is appended to the output stream (so both
-  `TOSTER.LOG` and console fallback runs end with the report table).
-- In GEM mode, the window switches automatically to the **Report** view. Press
-  `Tab` (or `L` / `R`) to toggle between the **Report** and raw **Log** views,
-  `Up`, `Down`, and `Home` to scroll the active view, `S` to save `TOSTER.LOG`
-  on demand, and any other key to close the window and return to the desktop.
-  In console fallback mode (without AES), the interactive shortcuts are
-  unavailable; any key exits immediately via `Cnecin`.
+- Press `Tab` to switch views, `L` to show the **Log**, or `R` to show the
+  **Report**. Use `Up` and `Down` to scroll and `Home` to return to the top of
+  the current view.
+- If logging was not enabled, press `S` to save `TOSTER.LOG` once. Other keys
+  exit.
+- Without GEM, TOSter prints the log and report to the console. Any key exits
+  after the run; the view and save shortcuts are not available.
 
 Log file output is disabled by default so normal desktop runs do not write to
 disk. Logging and partial-run filtering can be configured via command-line
 options or an optional `TOSTER.CFG` file in the working directory (command-line
 options override `TOSTER.CFG`):
 
-- `--log [path]` / `-l [path]` / `--log=<path>` (or `log=<path>` in
-  `TOSTER.CFG`, defaulting to `TOSTER.LOG`) enables log file output.
-- `--suite <name>` / `--suite=<name>` (or `suite=<name>` in `TOSTER.CFG`, e.g.
-  `memory` / `mem` / `all`) runs only benchmarks in that subsystem.
+- `--log [path]` / `-l [path]` / `--log=<path>` enables logging. `--log` or
+  `-l` without a path uses `TOSTER.LOG`. In `TOSTER.CFG`, use `log=<path>`.
+- `--suite <name>` / `--suite=<name>` (or `suite=<name>` in `TOSTER.CFG`)
+  selects a suite. `memory` and `mem` select the memory cases; `all` selects
+  all cases.
 - `--only <id>` / `--only=<id>` (or `only=<id>` in `TOSTER.CFG`, e.g.
   `mem.query`) runs a single registered benchmark case.
 - `--list` lists all registered benchmark IDs and exits without running them.
