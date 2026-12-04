@@ -11,6 +11,8 @@ SRCS := \
 	src/timing.c \
 	src/output.c \
 	src/ui.c \
+	src/bench.c \
+	src/report.c \
 	src/bench_memory.c
 
 OBJS := $(patsubst src/%.c,$(OBJ_DIR)/%.o,$(SRCS))

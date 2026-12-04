@@ -1,5 +1,6 @@
-#include "bench_memory.h"
+#include "bench.h"
 #include "output.h"
+#include "report.h"
 #include "ui.h"
 
 #include <ctype.h>
@@ -13,68 +14,119 @@
 #define CONFIG_LINE_MAX 256U
 #define LOG_PATH_MAX 128U
 
-enum config_status {
-    CONFIG_NONE = 0,
-    CONFIG_OK,
-    CONFIG_INVALID
+struct app_config {
+    char log_path[LOG_PATH_MAX];
+    int has_log_path;
+    int config_invalid;
+    int list_only;
+    struct bench_filter filter;
 };
 
-static char config_log_path[LOG_PATH_MAX];
+/*
+ * Keep the full benchmark report in static storage (.bss) instead of on the
+ * stack. Atari ST programs often run with small default stacks (e.g. 4-8 KiB),
+ * so placing multi-kilobyte structs in static memory prevents stack overflow.
+ */
+static struct bench_report run_report;
 
 static int is_space_char(char c)
 {
     return c == ' ' || c == '\t' || c == '\r' || c == '\n';
 }
 
-static enum config_status parse_config_line(char *line, int line_overflow,
-                                            char *out, size_t out_size)
+static int key_matches(const char *start, size_t len, const char *expected)
+{
+    size_t i;
+
+    if (strlen(expected) != len) {
+        return 0;
+    }
+    for (i = 0; i < len; ++i) {
+        if (tolower((unsigned char)start[i]) !=
+            tolower((unsigned char)expected[i])) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int copy_trimmed_value(char *val, int line_overflow,
+                              char *out, size_t out_size)
+{
+    char *val_end;
+    size_t val_len;
+
+    if (line_overflow) {
+        return 0;
+    }
+    while (*val == ' ' || *val == '\t') {
+        ++val;
+    }
+    val_end = val + strlen(val);
+    while (val_end > val && is_space_char(val_end[-1])) {
+        --val_end;
+    }
+    *val_end = '\0';
+    val_len = (size_t)(val_end - val);
+    if (val_len == 0U || val_len >= out_size) {
+        return 0;
+    }
+    memcpy(out, val, val_len + 1U);
+    return 1;
+}
+
+static void parse_config_line(char *line, int line_overflow,
+                              struct app_config *cfg)
 {
     char *p = line;
+    char *eq;
+    char *key_end;
+    size_t key_len;
 
     while (*p == ' ' || *p == '\t') {
         ++p;
     }
     if (*p == '\0' || *p == '#' || *p == ';') {
-        return CONFIG_NONE;
+        return;
     }
 
-    if (tolower((unsigned char)p[0]) == 'l' &&
-        tolower((unsigned char)p[1]) == 'o' &&
-        tolower((unsigned char)p[2]) == 'g') {
-        char *val = p + 3;
-
-        while (*val == ' ' || *val == '\t') {
-            ++val;
-        }
-        if (*val == '=') {
-            char *val_end;
-            size_t val_len;
-
-            if (line_overflow) {
-                return CONFIG_INVALID;
-            }
-            ++val;
-            while (*val == ' ' || *val == '\t') {
-                ++val;
-            }
-            val_end = val + strlen(val);
-            while (val_end > val && is_space_char(val_end[-1])) {
-                --val_end;
-            }
-            *val_end = '\0';
-            val_len = (size_t)(val_end - val);
-            if (val_len == 0U || val_len >= out_size) {
-                return CONFIG_INVALID;
-            }
-            memcpy(out, val, val_len + 1U);
-            return CONFIG_OK;
-        }
+    eq = strchr(p, '=');
+    if (eq == NULL) {
+        return;
     }
 
-    return CONFIG_NONE;
+    key_end = eq;
+    while (key_end > p && (key_end[-1] == ' ' || key_end[-1] == '\t')) {
+        --key_end;
+    }
+    key_len = (size_t)(key_end - p);
+
+    if (key_matches(p, key_len, "log")) {
+        if (copy_trimmed_value(eq + 1, line_overflow,
+                               cfg->log_path, sizeof(cfg->log_path))) {
+            cfg->has_log_path = 1;
+        } else {
+            cfg->config_invalid = 1;
+        }
+    } else if (key_matches(p, key_len, "suite")) {
+        if (!copy_trimmed_value(eq + 1, line_overflow,
+                                cfg->filter.suite, sizeof(cfg->filter.suite))) {
+            cfg->config_invalid = 1;
+        }
+    } else if (key_matches(p, key_len, "only")) {
+        if (!copy_trimmed_value(eq + 1, line_overflow,
+                                cfg->filter.only, sizeof(cfg->filter.only))) {
+            cfg->config_invalid = 1;
+        }
+    }
 }
 
-static enum config_status parse_config_log_path(char *out, size_t out_size)
+/*
+ * Read optional key=value settings from TOSTER.CFG in the working directory
+ * using GEMDOS Fopen/Fread/Fclose directly (so configuration loading works
+ * identically with or without AES/desktop).
+ */
+static void parse_config_file(struct app_config *cfg)
 {
     char chunk[CONFIG_CHUNK_SIZE];
     char line[CONFIG_LINE_MAX];
@@ -86,7 +138,7 @@ static enum config_status parse_config_log_path(char *out, size_t out_size)
 
     handle = Fopen(CONFIG_PATH, 0);
     if (handle < 0L) {
-        return CONFIG_NONE;
+        return;
     }
 
     for (;;) {
@@ -96,17 +148,14 @@ static enum config_status parse_config_log_path(char *out, size_t out_size)
             chunk_len = Fread((short)handle, (long)sizeof(chunk), chunk);
             chunk_pos = 0;
             if (chunk_len < 0L) {
+                cfg->config_invalid = 1;
                 (void)Fclose((short)handle);
-                return CONFIG_INVALID;
+                return;
             }
             if (chunk_len == 0L) {
                 if (line_len > 0U || line_overflow) {
-                    enum config_status st;
-
                     line[line_len] = '\0';
-                    st = parse_config_line(line, line_overflow, out, out_size);
-                    (void)Fclose((short)handle);
-                    return st;
+                    parse_config_line(line, line_overflow, cfg);
                 }
                 break;
             }
@@ -114,19 +163,14 @@ static enum config_status parse_config_log_path(char *out, size_t out_size)
 
         c = chunk[chunk_pos++];
         if (c == '\0') {
+            cfg->config_invalid = 1;
             (void)Fclose((short)handle);
-            return CONFIG_INVALID;
+            return;
         }
         if (c == '\n' || c == '\r') {
             if (line_len > 0U || line_overflow) {
-                enum config_status st;
-
                 line[line_len] = '\0';
-                st = parse_config_line(line, line_overflow, out, out_size);
-                if (st != CONFIG_NONE) {
-                    (void)Fclose((short)handle);
-                    return st;
-                }
+                parse_config_line(line, line_overflow, cfg);
                 line_len = 0U;
                 line_overflow = 0;
             }
@@ -141,58 +185,79 @@ static enum config_status parse_config_log_path(char *out, size_t out_size)
     }
 
     (void)Fclose((short)handle);
-    return CONFIG_NONE;
 }
 
-static const char *resolve_log_path(int argc, char **argv,
-                                    int *config_invalid_out)
+static void parse_cli_args(int argc, char **argv, struct app_config *cfg)
 {
-    enum config_status status;
     int i;
 
-    *config_invalid_out = 0;
     for (i = 1; i < argc; ++i) {
         const char *arg = argv[i];
 
         if (strcmp(arg, "--log") == 0 || strcmp(arg, "-l") == 0) {
+            const char *path = OUTPUT_DEFAULT_LOG_PATH;
+
             if (i + 1 < argc && argv[i + 1][0] != '\0' &&
                 argv[i + 1][0] != '-') {
-                return argv[++i];
+                path = argv[++i];
             }
-            return OUTPUT_DEFAULT_LOG_PATH;
+            snprintf(cfg->log_path, sizeof(cfg->log_path), "%s", path);
+            cfg->has_log_path = 1;
+        } else if (strncmp(arg, "--log=", 6U) == 0 && arg[6] != '\0') {
+            snprintf(cfg->log_path, sizeof(cfg->log_path), "%s", arg + 6);
+            cfg->has_log_path = 1;
+        } else if (strcmp(arg, "--suite") == 0 && i + 1 < argc &&
+                   argv[i + 1][0] != '\0') {
+            snprintf(cfg->filter.suite, sizeof(cfg->filter.suite), "%s",
+                     argv[++i]);
+            cfg->filter.only[0] = '\0';
+        } else if (strncmp(arg, "--suite=", 8U) == 0 && arg[8] != '\0') {
+            snprintf(cfg->filter.suite, sizeof(cfg->filter.suite), "%s",
+                     arg + 8);
+            cfg->filter.only[0] = '\0';
+        } else if (strcmp(arg, "--only") == 0 && i + 1 < argc &&
+                   argv[i + 1][0] != '\0') {
+            snprintf(cfg->filter.only, sizeof(cfg->filter.only), "%s",
+                     argv[++i]);
+            cfg->filter.suite[0] = '\0';
+        } else if (strncmp(arg, "--only=", 7U) == 0 && arg[7] != '\0') {
+            snprintf(cfg->filter.only, sizeof(cfg->filter.only), "%s",
+                     arg + 7);
+            cfg->filter.suite[0] = '\0';
+        } else if (strcmp(arg, "--list") == 0) {
+            cfg->list_only = 1;
         }
-        if (strncmp(arg, "--log=", 6U) == 0 && arg[6] != '\0') {
-            return arg + 6;
-        }
     }
-
-    status = parse_config_log_path(config_log_path, sizeof(config_log_path));
-    if (status == CONFIG_OK) {
-        return config_log_path;
-    }
-    if (status == CONFIG_INVALID) {
-        *config_invalid_out = 1;
-    }
-
-    return NULL;
 }
 
 int main(int argc, char **argv)
 {
-    const char *log_path;
-    int config_invalid = 0;
+    struct app_config cfg;
     int log_open_failed = 0;
-    unsigned short version;
-    unsigned int major;
-    unsigned int minor;
 
+    memset(&cfg, 0, sizeof(cfg));
     output_init();
-    log_path = resolve_log_path(argc, argv, &config_invalid);
-    if (log_path != NULL && !output_open_log(log_path)) {
+
+    /* Load TOSTER.CFG first so explicit command-line flags override it. */
+    parse_config_file(&cfg);
+    parse_cli_args(argc, argv, &cfg);
+
+    if (cfg.has_log_path && !output_open_log(cfg.log_path)) {
         log_open_failed = 1;
     }
 
     (void)ui_init();
+
+    if (cfg.list_only) {
+        ui_set_status("TOSter | Benchmark list");
+        bench_list_cases();
+        output_puts("Press any key to return to the desktop.");
+        ui_wait_for_exit();
+        output_puts("Returning to desktop.");
+        output_close_log();
+        ui_shutdown();
+        return 0;
+    }
 
     if (output_is_logging()) {
         char status[128];
@@ -208,25 +273,25 @@ int main(int argc, char **argv)
     ui_begin_run();
 
     output_puts("TOSter GEMDOS memory benchmark");
-    if (config_invalid) {
-        output_puts("Warning: ignored invalid or truncated log path in "
+    if (cfg.config_invalid) {
+        output_puts("Warning: ignored invalid or truncated setting in "
                     CONFIG_PATH);
-    } else if (log_open_failed) {
-        output_printf("Warning: could not open log file: %s", log_path);
+    }
+    if (log_open_failed) {
+        output_printf("Warning: could not open log file: %s", cfg.log_path);
     }
 
-    version = (unsigned short)Sversion();
-    major = version & 0xffU;
-    minor = (version >> 8) & 0xffU;
-    output_printf("GEMDOS version: %u.%02x (raw 0x%04x); "
-                  "timer: _hz_200, 200 Hz (5 ms/tick)",
-                  major, minor, (unsigned int)version);
+    (void)bench_run(&cfg.filter, ui_is_gem(), &run_report);
 
-    (void)bench_memory_run();
-
+    /*
+     * Append the formatted summary table to the output stream so TOSTER.LOG
+     * and console fallback mode both end with the structured report.
+     */
+    report_emit_to_output(&run_report, 78U);
     output_puts("Press any key to return to the desktop.");
 
     ui_end_run();
+    ui_show_report(&run_report);
     ui_wait_for_exit();
 
     output_puts("Returning to desktop.");

@@ -1,6 +1,7 @@
 #include "ui.h"
 
 #include "output.h"
+#include "report.h"
 
 #include <mint/osbind.h>
 #include <stdint.h>
@@ -46,9 +47,18 @@ static int has_status_bar = 0;
 static unsigned int visible_cols = 78U;
 static unsigned int log_rows = 22U;
 
+enum ui_view_mode {
+    UI_VIEW_LOG = 0,
+    UI_VIEW_REPORT = 1
+};
+
 static struct ui_line lines[UI_MAX_LINES];
 static unsigned int line_count = 0;
 static unsigned int top_line = 0;
+
+static enum ui_view_mode active_view = UI_VIEW_LOG;
+static int has_report = 0;
+static unsigned int report_top_line = 0;
 
 static char status_text[UI_STATUS_CAPACITY];
 static int saved_on_demand = 0;
@@ -136,6 +146,23 @@ static void draw_log_row(unsigned int row)
     }
 }
 
+static void draw_report_row(unsigned int row)
+{
+    unsigned int idx = report_top_line + row;
+    short y = (short)(work_rect.g_y + pad_y + (short)(row * (unsigned int)cell_h));
+    const char *text;
+
+    if (idx >= report_line_count()) {
+        return;
+    }
+    text = report_line_text(idx);
+    if (text[0] == '\0') {
+        return;
+    }
+    draw_text_clamped((short)(work_rect.g_x + pad_x), y,
+                      text, strlen(text), visible_cols);
+}
+
 static void draw_status_bar_contents(void)
 {
     if (!has_status_bar) {
@@ -162,7 +189,11 @@ static void paint_clipped_rect(const GRECT *clip)
         if (row_y + cell_h <= clip->g_y || row_y >= clip->g_y + clip->g_h) {
             continue;
         }
-        draw_log_row(row);
+        if (active_view == UI_VIEW_REPORT) {
+            draw_report_row(row);
+        } else {
+            draw_log_row(row);
+        }
     }
 
     if (has_status_bar && clip->g_y + clip->g_h > status_y) {
@@ -305,10 +336,32 @@ static void drain_startup_messages(void)
 static void update_ready_status(void)
 {
     const char *log_path = output_log_path();
+    char buf[UI_STATUS_CAPACITY];
+
+    if (has_report) {
+        const char *view_label =
+            active_view == UI_VIEW_REPORT ? "Report" : "Log";
+        const char *other_label =
+            active_view == UI_VIEW_REPORT ? "Log" : "Report";
+
+        if (output_is_logging() && log_path != NULL) {
+            snprintf(buf, sizeof(buf),
+                     "%s | Tab: %s | Log: %s | Any key: exit",
+                     view_label, other_label, log_path);
+        } else if (saved_on_demand) {
+            snprintf(buf, sizeof(buf),
+                     "%s | Tab: %s | Saved %s | Any key: exit",
+                     view_label, other_label, OUTPUT_DEFAULT_LOG_PATH);
+        } else {
+            snprintf(buf, sizeof(buf),
+                     "%s | Tab: %s | S: save %s | Any key: exit",
+                     view_label, other_label, OUTPUT_DEFAULT_LOG_PATH);
+        }
+        ui_set_status(buf);
+        return;
+    }
 
     if (output_is_logging() && log_path != NULL) {
-        char buf[UI_STATUS_CAPACITY];
-
         snprintf(buf, sizeof(buf),
                  "Up/Down: scroll | Log: %s | Any other key: exit",
                  log_path);
@@ -343,6 +396,9 @@ int ui_init(void)
     win_handle = -1;
     line_count = 0;
     top_line = 0;
+    active_view = UI_VIEW_LOG;
+    has_report = 0;
+    report_top_line = 0;
     saved_on_demand = 0;
     status_text[0] = '\0';
 
@@ -588,13 +644,30 @@ void ui_append_line(const char *text, size_t len, size_t raw_offset)
         top_line = line_count - log_rows;
     }
 
-    if (line_count != old_count) {
+    if (line_count != old_count && active_view == UI_VIEW_LOG) {
         if (screen_locked) {
             fast_update_after_append(old_count, old_top);
         } else {
             redraw_area(&work_rect);
         }
     }
+}
+
+void ui_show_report(const struct bench_report *report)
+{
+    if (report == NULL) {
+        return;
+    }
+    report_build(report, visible_cols);
+    has_report = 1;
+    report_top_line = 0;
+
+    if (!gem_active) {
+        return;
+    }
+    active_view = UI_VIEW_REPORT;
+    update_ready_status();
+    redraw_area(&work_rect);
 }
 
 void ui_wait_for_exit(void)
@@ -636,20 +709,45 @@ void ui_wait_for_exit(void)
         if ((events & MU_KEYBD) != 0) {
             unsigned int scan = ((unsigned int)kr >> 8) & 0xffU;
             unsigned int ascii = (unsigned int)kr & 0xffU;
+            unsigned int *cur_top = active_view == UI_VIEW_REPORT
+                ? &report_top_line
+                : &top_line;
+            unsigned int cur_total = active_view == UI_VIEW_REPORT
+                ? report_line_count()
+                : line_count;
 
             if (scan == 0x48U) {
-                if (top_line > 0U) {
-                    --top_line;
+                if (*cur_top > 0U) {
+                    --(*cur_top);
                     redraw_area(&work_rect);
                 }
             } else if (scan == 0x50U) {
-                if (top_line + log_rows < line_count) {
-                    ++top_line;
+                if (*cur_top + log_rows < cur_total) {
+                    ++(*cur_top);
                     redraw_area(&work_rect);
                 }
             } else if (scan == 0x47U) {
-                if (top_line != 0U) {
-                    top_line = 0U;
+                if (*cur_top != 0U) {
+                    *cur_top = 0U;
+                    redraw_area(&work_rect);
+                }
+            } else if (has_report && (ascii == 0x09U || scan == 0x0fU)) {
+                /* Tab toggles between the summary Report and raw Log views. */
+                active_view = active_view == UI_VIEW_REPORT
+                    ? UI_VIEW_LOG
+                    : UI_VIEW_REPORT;
+                update_ready_status();
+                redraw_area(&work_rect);
+            } else if (has_report && (ascii == 'r' || ascii == 'R')) {
+                if (active_view != UI_VIEW_REPORT) {
+                    active_view = UI_VIEW_REPORT;
+                    update_ready_status();
+                    redraw_area(&work_rect);
+                }
+            } else if (has_report && (ascii == 'l' || ascii == 'L')) {
+                if (active_view != UI_VIEW_LOG) {
+                    active_view = UI_VIEW_LOG;
+                    update_ready_status();
                     redraw_area(&work_rect);
                 }
             } else if ((ascii == 's' || ascii == 'S') &&
