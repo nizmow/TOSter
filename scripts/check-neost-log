@@ -18,6 +18,7 @@ fi
 
 required=(
     'GEMDOS version: 0.20'
+    'Disk scratch directory: C:\TOSTER.TMP (drive C:)'
     'Immediate Malloc(32)/Mfree pairs:'
     'FIFO allocation:'
     'FIFO freeing:'
@@ -36,6 +37,7 @@ required=(
     'Largest free block before holes:'
     'Maximum simultaneously allocated minimum-size blocks:'
     'Mfree failures while releasing blocks: 0; retry failures: 0'
+    'Fopen/Fclose read-only pairs:'
     'Heap restored to starting largest block: yes'
     'TOSter Benchmark Report'
     'Returning to desktop.'
@@ -63,11 +65,15 @@ for order in FIFO LIFO; do
         fail "Missing ${order} freeing timing"
 done
 
-if ! grep -Eq '^Run:[[:space:]]+7/7 cases \| 16 passed, 0 skipped, 0 failed[[:space:]]*$' "$log"; then
-    fail 'Summary report does not confirm 7/7 cases with 16 passed, 0 skipped, and 0 failed'
+if ! grep -Eq '^Fopen/Fclose read-only pairs: .*[^0-9]512 pair attempts' "$log"; then
+    fail 'Fopen/Fclose read-only pairs did not complete 512 attempts'
 fi
 
-if grep -Eq 'setup stopped|skipped probes|skipped queries|skipped fragmented queries|query failed|Stopping remaining tests|Warning: run stopped early|Warning: result table full|allocation failures: [1-9][0-9]*|query failures: [1-9][0-9]*|Mfree failures: [1-9][0-9]*|Mfree failures while releasing blocks: [1-9][0-9]*|timed Mfree failures: [1-9][0-9]*|cleanup failures: [1-9][0-9]*|retry failures: [1-9][0-9]*|hole-free failures: [1-9][0-9]*' "$log"; then
+if ! grep -Eq '^Run:[[:space:]]+8/8 cases \| 17 passed, 0 skipped, 0 failed[[:space:]]*$' "$log"; then
+    fail 'Summary report does not confirm 8/8 cases with 17 passed, 0 skipped, and 0 failed'
+fi
+
+if grep -Eq 'setup stopped|setup Dcreate|setup Fcreate|setup Fwrite|skipped probes|skipped queries|skipped fragmented queries|query failed|Stopping remaining tests|Warning: run stopped early|Warning: result table full|allocation failures: [1-9][0-9]*|query failures: [1-9][0-9]*|open failures: [1-9][0-9]*|close failures: [1-9][0-9]*|Mfree failures: [1-9][0-9]*|Mfree failures while releasing blocks: [1-9][0-9]*|timed Mfree failures: [1-9][0-9]*|cleanup failures: [1-9][0-9]*|retry failures: [1-9][0-9]*|hole-free failures: [1-9][0-9]*' "$log"; then
     fail 'Benchmark log reports an allocation, query, or cleanup failure'
 fi
 

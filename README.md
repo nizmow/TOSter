@@ -18,7 +18,7 @@ API references, source notes, and compatibility caveats are collected in
 | ☑ | GEMDOS memory | `Malloc`, `Mfree` | Allocation under fragmentation |
 | ☑ | GEMDOS memory | `Malloc`, `Mfree`, `Malloc(-1)` | Largest free block after fragmentation |
 | ☑ | GEMDOS memory | `Malloc` | Maximum simultaneous allocations |
-| ☐ | GEMDOS filesystem | `Fopen`, `Fclose` | File opening overhead |
+| ☑ | GEMDOS filesystem | `Fopen`, `Fclose` | File opening overhead |
 | ☐ | GEMDOS filesystem | `Fcreate`, `Fdelete` | Small-file creation/deletion |
 | ☐ | GEMDOS filesystem | `Fread`, `Fwrite` | Sequential and random I/O |
 | ☐ | GEMDOS filesystem | `Fseek` | Seeking within large files |
@@ -51,6 +51,7 @@ mise run toolchain:build
 mise run neost:build
 mise run build
 mise run st-image
+mise run hd-image
 ```
 
 This produces `build/toster.prg`, an Atari 68000 GEMDOS program. The toolchain
@@ -60,7 +61,9 @@ EmuTOS image is not an Atari TOS ROM.
 
 `mise run st-image` creates `build/toster.st`, a 720 KiB FAT12 floppy image
 with `TOSTER.PRG` in the root directory. It is a data disk, not a bootable TOS
-system disk.
+system disk. `mise run hd-image` creates `build/toster-hd.img`, a disposable
+8 MiB Atari AHDI FAT16 ACSI hard disk image with `TOSTER.PRG` for exercising
+real filesystem benchmarks under EmuTOS or an ST emulator.
 
 `mise run build` mounts the checkout into Podman and runs Make. Use
 `mise run atari -- COMMAND` to run any command in the toolchain container;

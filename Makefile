@@ -13,12 +13,13 @@ SRCS := \
 	src/ui.c \
 	src/bench.c \
 	src/report.c \
-	src/bench_memory.c
+	src/bench_memory.c \
+	src/bench_fs.c
 
 OBJS := $(patsubst src/%.c,$(OBJ_DIR)/%.o,$(SRCS))
 DEPS := $(OBJS:.o=.d)
 
-.PHONY: all clean st-image
+.PHONY: all clean st-image hd-image
 .DEFAULT_GOAL := all
 
 all: $(BUILD_DIR)/toster.prg
@@ -32,10 +33,13 @@ $(BUILD_DIR)/toster.prg: $(OBJS) Makefile
 	$(CC) $(CFLAGS) $(APP_FLAGS) $(LDFLAGS) -o "$@" $(OBJS) $(LDLIBS) $(APP_LDLIBS)
 
 ST_IMAGE ?= $(BUILD_DIR)/toster.st
+HD_IMAGE ?= $(BUILD_DIR)/toster-hd.img
 MFORMAT ?= mformat
 MCOPY ?= mcopy
+PYTHON3 ?= python3
 
 st-image: $(ST_IMAGE)
+hd-image: $(HD_IMAGE)
 
 $(ST_IMAGE): $(BUILD_DIR)/toster.prg Makefile
 	mkdir -p "$(@D)"
@@ -44,6 +48,9 @@ $(ST_IMAGE): $(BUILD_DIR)/toster.prg Makefile
 	$(MFORMAT) -i "$@.tmp" -f 720 ::
 	$(MCOPY) -i "$@.tmp" "$<" ::TOSTER.PRG
 	mv "$@.tmp" "$@"
+
+$(HD_IMAGE): $(BUILD_DIR)/toster.prg scripts/make-hd-image Makefile
+	$(PYTHON3) scripts/make-hd-image "$@" "$<"
 
 clean:
 	rm -rf "$(BUILD_DIR)"

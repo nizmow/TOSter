@@ -120,6 +120,12 @@ static void parse_config_line(char *line, int line_overflow,
                                 cfg->filter.only, sizeof(cfg->filter.only))) {
             cfg->config_invalid = 1;
         }
+    } else if (key_matches(p, key_len, "scratch")) {
+        if (!copy_trimmed_value(eq + 1, line_overflow,
+                                cfg->filter.scratch_base,
+                                sizeof(cfg->filter.scratch_base))) {
+            cfg->config_invalid = 1;
+        }
     }
 }
 
@@ -281,6 +287,23 @@ static void parse_cli_args(int argc, char **argv, struct app_config *cfg)
             } else {
                 cfg->filter.suite[0] = '\0';
             }
+        } else if (strcmp(arg, "--scratch") == 0) {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0' ||
+                argv[i + 1][0] == '-') {
+                set_cli_error(cfg, "Error: --scratch requires a directory path.");
+            } else if (!copy_bounded_str(argv[++i], cfg->filter.scratch_base,
+                                         sizeof(cfg->filter.scratch_base))) {
+                set_cli_error(cfg,
+                              "Error: --scratch path exceeds maximum length.");
+            }
+        } else if (strncmp(arg, "--scratch=", 10U) == 0) {
+            if (arg[10] == '\0') {
+                set_cli_error(cfg, "Error: --scratch= requires a directory path.");
+            } else if (!copy_bounded_str(arg + 10, cfg->filter.scratch_base,
+                                         sizeof(cfg->filter.scratch_base))) {
+                set_cli_error(cfg,
+                              "Error: --scratch= path exceeds maximum length.");
+            }
         } else if (strcmp(arg, "--list") == 0) {
             cfg->list_only = 1;
         }
@@ -308,7 +331,7 @@ int main(int argc, char **argv)
         (void)ui_init();
         ui_set_status("TOSter | Invalid command-line option");
         output_puts(cfg.cli_error_msg);
-        output_puts("Usage: TOSTER.PRG [--log [path]] "
+        output_puts("Usage: TOSTER.PRG [--log [path]] [--scratch dir] "
                     "[--suite name | --only id] [--list]");
         output_puts("Press any key to return to the desktop.");
         ui_wait_for_exit();
@@ -368,7 +391,7 @@ int main(int argc, char **argv)
 
     ui_begin_run();
 
-    output_puts("TOSter GEMDOS memory benchmark");
+    output_puts("TOSter Atari TOS benchmark");
     if (cfg.config_invalid) {
         output_puts("Warning: ignored invalid or truncated setting in "
                     CONFIG_PATH);

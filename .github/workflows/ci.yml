@@ -25,21 +25,13 @@ jobs:
       - name: Build NeoST container
         run: scripts/neost-container build
 
-      - name: Build program and ST disk image
+      - name: Build program and ST disk images
         run: |
-          scripts/atari-container run make all st-image
+          scripts/atari-container run make all st-image hd-image
           scripts/atari-container run sh -lc 'rm -f build/toster.zip && zip -j build/toster.zip build/toster.prg build/toster.st'
 
-      - name: Run memory benchmarks in NeoST
-        run: |
-          trap 'rm -f build/TOSTER.CFG' EXIT
-          rm -f build/TOSTER.LOG build/toster.log build/TOSTER.CFG
-          printf 'log=C:\\TOSTER.LOG\r\n' > build/TOSTER.CFG
-          scripts/neost-container run neost-headless \
-            --machine st --mem 512k --frames 12000 --keys-at 10000 ' ' \
-            --gemdos build --auto 'C:\TOSTER.PRG' \
-            --console-log build/neost-console.log --no-disk \
-            /opt/neost/usr/roms/etos192us.img
+      - name: Run benchmarks in NeoST
+        run: scripts/neost-container run python3 scripts/run-neost-tests
 
       - name: Test benchmark log checker
         run: bash scripts/test-neost-log-checker
@@ -54,9 +46,12 @@ jobs:
           path: |
             build/toster.prg
             build/toster.st
+            build/toster-hd.img
             build/toster.zip
             build/TOSTER.LOG
             build/neost-console.log
+            build/neost-report.png
+            build/neost-log.png
           if-no-files-found: error
           retention-days: 14
 

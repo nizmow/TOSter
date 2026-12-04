@@ -24,6 +24,9 @@ run = "scripts/atari-container run make"
 [tasks."st-image"]
 description = "Create a 720 KiB FAT12 Atari ST disk image"
 run = "scripts/atari-container run make st-image"
+[tasks."hd-image"]
+description = "Create a disposable 8 MiB FAT16 Atari ACSI hard disk image"
+run = "scripts/atari-container run make hd-image"
 [tasks.atari]
 description = "Run a command in the Atari toolchain container"
 raw = true

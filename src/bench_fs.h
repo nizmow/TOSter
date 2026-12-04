@@ -1,0 +1,8 @@
+#ifndef TOSTER_BENCH_FS_H
+#define TOSTER_BENCH_FS_H
+
+#include "bench.h"
+
+int bench_fs_fopen_close(struct bench_ctx *ctx);
+
+#endif

@@ -179,6 +179,15 @@ static void format_header(const struct bench_report *report, unsigned int cols)
                           env->heap_restored ? "yes" : "no");
         }
 
+        if (env->scratch_ready) {
+            append_printf("Disk:   %s (drive %c:)",
+                          env->scratch_dir,
+                          env->scratch_drive != '\0' ? env->scratch_drive : '?');
+        } else if (env->scratch_is_floppy) {
+            append_printf("Disk:   skipped on floppy %c: (use --scratch)",
+                          env->scratch_drive);
+        }
+
         append_printf("Run:    %u/%u cases | %u passed, %u skipped, %u failed",
                       report->cases_run, report->cases_selected,
                       pass_rows, skip_rows, fail_rows);
@@ -202,6 +211,12 @@ static void format_header(const struct bench_report *report, unsigned int cols)
                           env->initial_largest_block,
                           env->final_largest_block,
                           env->heap_restored ? "ok" : "changed");
+        }
+
+        if (env->scratch_ready) {
+            append_printf("Disk: %s", env->scratch_dir);
+        } else if (env->scratch_is_floppy) {
+            append_printf("Disk: floppy %c: skipped", env->scratch_drive);
         }
 
         append_printf("Run: %u/%u | %uP %uS %uF",
