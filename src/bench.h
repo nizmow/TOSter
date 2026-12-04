@@ -15,6 +15,8 @@
 #define BENCH_NOTE_MAX 48U
 #define BENCH_FILTER_MAX 32U
 #define BENCH_KERNEL_NAME_MAX 24U
+#define BENCH_PATH_MAX 96U
+#define BENCH_SCRATCH_BASE_MAX 64U
 
 enum bench_subsystem {
     BENCH_SUBSYS_MEMORY = 0,
@@ -72,6 +74,11 @@ struct bench_env {
     long final_largest_block;
     int heap_checked;
     int heap_restored;
+    char scratch_dir[BENCH_PATH_MAX];
+    char scratch_drive;
+    int scratch_explicit;
+    int scratch_is_floppy;
+    int scratch_ready;
 };
 
 struct bench_result {
@@ -89,6 +96,7 @@ struct bench_result {
 struct bench_filter {
     char suite[BENCH_FILTER_MAX];
     char only[BENCH_FILTER_MAX];
+    char scratch_base[BENCH_SCRATCH_BASE_MAX];
 };
 
 struct bench_report {

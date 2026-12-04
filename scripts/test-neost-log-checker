@@ -9,6 +9,7 @@ trap 'rm -rf "$tmpdir"' EXIT
 good="$tmpdir/good.log"
 cat > "$good" <<'LOG'
 GEMDOS version: 0.20 (raw 0x2000)
+Disk scratch directory: C:\TOSTER.TMP (drive C:)
 Immediate Malloc(32)/Mfree pairs: 5 ticks, 10 pair attempts
 FIFO allocation: 1 ticks, 8192 call attempts
 FIFO freeing: 1 ticks, 8192 call attempts
@@ -27,9 +28,10 @@ Malloc(-1) query (6 holes): 1 ticks, 4096 call attempts
 Largest free block before holes: 100 bytes
 Maximum simultaneously allocated minimum-size blocks: 1
 Mfree failures while releasing blocks: 0; retry failures: 0
+Fopen/Fclose read-only pairs: 10 ticks, 512 pair attempts
 Heap restored to starting largest block: yes
 TOSter Benchmark Report
-Run:    7/7 cases | 16 passed, 0 skipped, 0 failed
+Run:    8/8 cases | 17 passed, 0 skipped, 0 failed
 Returning to desktop.
 LOG
 
@@ -59,6 +61,9 @@ for failure in \
     'Warning: result table full; some rows were omitted.' \
     'allocation failures: 1' \
     'query failures: 1' \
+    'open failures: 1 (last err -33)' \
+    'close failures: 1' \
+    'Fopen/Fclose read-only pairs: setup Fcreate(C:\TOSTER.TMP\TOSTOPEN.DAT) failed (-36)' \
     'Mfree failures: 1' \
     'timed Mfree failures: 1' \
     'cleanup failures: 1' \
@@ -94,8 +99,15 @@ awk '/^Run:/ { sub(/0 failed/, "1 failed") } { print }' \
     "$good" > "$tmpdir/failed-report-summary.log"
 expect_rejected 'report summary with failed row' "$tmpdir/failed-report-summary.log"
 
-awk '/^Run:/ { sub(/16 passed/, "1 passed") } { print }' \
+awk '/^Run:/ { sub(/17 passed/, "16 passed") } { print }' \
     "$good" > "$tmpdir/short-report-summary.log"
-expect_rejected 'short report summary (1 passed instead of 16)' "$tmpdir/short-report-summary.log"
+expect_rejected 'short report summary (16 passed instead of 17)' "$tmpdir/short-report-summary.log"
+
+grep -v '^Fopen/Fclose read-only pairs:' "$good" > "$tmpdir/missing-fopen.log"
+expect_rejected 'missing Fopen/Fclose output' "$tmpdir/missing-fopen.log"
+
+awk '/^Fopen\/Fclose read-only pairs:/ { sub(/512 pair attempts/, "1512 pair attempts") } { print }' \
+    "$good" > "$tmpdir/wrong-fopen-count.log"
+expect_rejected 'wrong Fopen/Fclose pair attempt count (1512)' "$tmpdir/wrong-fopen-count.log"
 
 printf 'Benchmark log validator accepts CRLF logs and rejects setup/query/early-stop, zero-block, wrong-count, report-failure, short-report, and missing-output cases.\n'

@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Create a disposable Atari AHDI-partitioned 8 MiB FAT16 hard disk image.
+
+Sector 0 holds an Atari AHDI root sector with one non-bootable 'GEM' partition
+spanning sectors 1..16383 (8 MiB minus 1 sector). Partition 0 is formatted as
+FAT16 with 512-byte sectors and 2 sectors/cluster (~8143 clusters, squarely in
+FAT16 range and within the classic 16 MiB Atari GEM partition limit).
+"""
+
+import os
+import struct
+import subprocess
+import sys
+
+SECTOR_SIZE = 512
+TOTAL_SECTORS = 16384  # 8 MiB
+PART_START = 1
+PART_SECTORS = TOTAL_SECTORS - PART_START
+
+
+def build_ahdi_root_sector() -> bytes:
+    sector = bytearray(SECTOR_SIZE)
+    # Total disk size in 512-byte sectors at offset 0x1C2 (big-endian uint32).
+    struct.pack_into(">I", sector, 0x1C2, TOTAL_SECTORS)
+    # Partition 0 entry at offset 0x1C6 (12 bytes):
+    #   flg = 0x01 (exists, non-bootable so EmuTOS/TOS uses its built-in driver)
+    #   id  = b"GEM" (Atari GEMDOS FAT16 partition <= 16 MiB)
+    #   st  = PART_START
+    #   siz = PART_SECTORS
+    struct.pack_into(">B3sII", sector, 0x1C6, 0x01, b"GEM", PART_START, PART_SECTORS)
+    return bytes(sector)
+
+
+def main() -> int:
+    if len(sys.argv) not in (2, 3):
+        print(f"Usage: {sys.argv[0]} OUTPUT_IMAGE [PRG_FILE]", file=sys.stderr)
+        return 2
+
+    out_path = sys.argv[1]
+    prg_path = sys.argv[2] if len(sys.argv) == 3 else None
+    out_dir = os.path.dirname(out_path)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+
+    tmp_path = out_path + ".tmp"
+    part_spec = f"{tmp_path}@@{PART_START * SECTOR_SIZE}"
+    try:
+        with open(tmp_path, "wb") as f:
+            f.truncate(TOTAL_SECTORS * SECTOR_SIZE)
+            f.seek(0)
+            f.write(build_ahdi_root_sector())
+
+        subprocess.run(
+            [
+                "mformat",
+                "-i",
+                part_spec,
+                "-T",
+                str(PART_SECTORS),
+                "-M",
+                str(SECTOR_SIZE),
+                "-c",
+                "2",
+                "-r",
+                "32",
+                "-v",
+                "TOSTERHD",
+                "::",
+            ],
+            check=True,
+        )
+        if prg_path is not None:
+            subprocess.run(
+                ["mcopy", "-i", part_spec, prg_path, "::TOSTER.PRG"],
+                check=True,
+            )
+        os.replace(tmp_path, out_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

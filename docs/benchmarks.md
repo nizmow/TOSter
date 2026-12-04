@@ -1,8 +1,8 @@
 # Benchmark details
 
 This guide covers the benchmarks you can run in TOSter today. They test how
-GEMDOS, the part of TOS that provides services to programs, hands out and
-takes back memory.
+GEMDOS, the part of TOS that provides services to programs, manages memory and
+files.
 
 ## GEMDOS memory
 
@@ -68,6 +68,20 @@ or the test reaches its cap of 4,096 blocks. Reaching the cap means **at least
 4,096**, not an exact maximum. TOS needs a bookkeeping entry for each block,
 so a program can run out of entries even when it still has RAM available.
 
+## GEMDOS filesystem
+
+### `fs.fopen` — File open and close overhead
+
+TOSter creates a 1,024-byte test file (`TOSTOPEN.DAT`) inside a temporary
+`TOSTER.TMP` folder, then times 512 read-only `Fopen` / `Fclose` pairs in a
+single loop before deleting the file and folder. This measures how much work
+TOS does to look up a directory entry, open a file handle, and close it again.
+
+To avoid grinding slow floppy drives by accident, disk benchmarks default to
+`TOSTER.TMP` in the current working directory only when TOSter runs from a hard
+disk (`C:` or higher). On floppy drives (`A:` or `B:`), disk cases are skipped
+unless you explicitly pass `--scratch` (or `scratch=` in `TOSTER.CFG`).
+
 ## Measurement notes
 
 ### Timer resolution
@@ -99,9 +113,12 @@ options override `TOSTER.CFG`):
 
 - `--log [path]` / `-l [path]` / `--log=<path>` enables logging. `--log` or
   `-l` without a path uses `TOSTER.LOG`. In `TOSTER.CFG`, use `log=<path>`.
+- `--scratch <dir>` / `--scratch=<dir>` (or `scratch=<dir>` in `TOSTER.CFG`)
+  chooses the base directory where filesystem benchmarks create `TOSTER.TMP`
+  (also allowing explicit runs on floppies if desired).
 - `--suite <name>` / `--suite=<name>` (or `suite=<name>` in `TOSTER.CFG`)
-  selects a suite. `memory` and `mem` select the memory cases; `all` selects
-  all cases.
+  selects a suite. `memory` / `mem` selects the memory cases, `fs` /
+  `filesystem` selects filesystem cases, and `all` selects everything.
 - `--only <id>` / `--only=<id>` (or `only=<id>` in `TOSTER.CFG`, e.g.
-  `mem.query`) runs a single registered benchmark case.
+  `mem.query` or `fs.fopen`) runs a single registered benchmark case.
 - `--list` lists all registered benchmark IDs and exits without running them.

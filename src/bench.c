@@ -1,5 +1,6 @@
 #include "bench.h"
 
+#include "bench_fs.h"
 #include "bench_memory.h"
 #include "output.h"
 #include "timing.h"
@@ -85,6 +86,13 @@ static const struct bench_case bench_registry[] = {
         "Maximum simultaneously live blocks",
         BENCH_FLAG_NONE,
         bench_memory_max_live_blocks
+    },
+    {
+        "fs.fopen",
+        BENCH_SUBSYS_FILESYSTEM,
+        "Fopen/Fclose read-only pairs",
+        BENCH_FLAG_NEEDS_DISK,
+        bench_fs_fopen_close
     }
 };
 
@@ -463,6 +471,131 @@ void bench_record_fail(struct bench_ctx *ctx, enum bench_subsystem subsys,
     }
 }
 
+#define SCRATCH_SUBDIR_NAME "TOSTER.TMP"
+/* Reserve space for "\\8CHARFIL.EXT" plus NUL inside BENCH_PATH_MAX. */
+#define SCRATCH_FILENAME_RESERVE 16U
+
+/*
+ * Resolve the scratch directory for disk-backed benchmarks (BENCH_FLAG_NEEDS_DISK).
+ *
+ * - If the user passed --scratch <dir> (or scratch=<dir> in TOSTER.CFG), we
+ *   place TOSTER.TMP inside that directory and allow any drive (including
+ *   floppies if explicitly requested).
+ * - Otherwise we inspect GEMDOS Dgetdrv() / Dgetpath() for the current working
+ *   directory: hard disks (drive >= 2, i.e. C: and up) default to
+ *   <cwd>\TOSTER.TMP, while floppies (A:/B:) skip disk benchmarks by default
+ *   to avoid grinding slow or small floppy media unexpectedly.
+ */
+static void resolve_scratch_dir(struct bench_env *env,
+                                const struct bench_filter *filter)
+{
+    int current_drv = (int)Dgetdrv();
+    const char *explicit_base =
+        (filter != NULL && filter->scratch_base[0] != '\0')
+        ? filter->scratch_base
+        : NULL;
+
+    env->scratch_dir[0] = '\0';
+    env->scratch_drive = '\0';
+    env->scratch_explicit = 0;
+    env->scratch_is_floppy = 0;
+    env->scratch_ready = 0;
+
+    if (explicit_base != NULL) {
+        char base[BENCH_PATH_MAX];
+        size_t len = strlen(explicit_base);
+        int drv = current_drv;
+        int written;
+
+        env->scratch_explicit = 1;
+        if (len >= sizeof(base)) {
+            return;
+        }
+        memcpy(base, explicit_base, len + 1U);
+
+        if (len >= 2U && isalpha((unsigned char)base[0]) && base[1] == ':') {
+            drv = toupper((unsigned char)base[0]) - 'A';
+        }
+        if (drv >= 0 && drv < 26) {
+            env->scratch_drive = (char)('A' + drv);
+            env->scratch_is_floppy = (drv < 2);
+        }
+
+        while (len > 0U && (base[len - 1U] == '\\' || base[len - 1U] == '/')) {
+            base[--len] = '\0';
+        }
+
+        if (len == 0U) {
+            written = snprintf(env->scratch_dir, sizeof(env->scratch_dir),
+                               "\\%s", SCRATCH_SUBDIR_NAME);
+        } else {
+            written = snprintf(env->scratch_dir, sizeof(env->scratch_dir),
+                               "%s\\%s", base, SCRATCH_SUBDIR_NAME);
+        }
+
+        if (written > 0 &&
+            (size_t)written + SCRATCH_FILENAME_RESERVE <
+                sizeof(env->scratch_dir)) {
+            env->scratch_ready = 1;
+        } else {
+            env->scratch_dir[0] = '\0';
+        }
+        return;
+    }
+
+    if (current_drv < 0 || current_drv >= 26) {
+        return;
+    }
+    env->scratch_drive = (char)('A' + current_drv);
+    if (current_drv < 2) {
+        env->scratch_is_floppy = 1;
+        return;
+    }
+
+    {
+        /*
+         * GEMDOS Dgetpath(buf, 0) fills buf with the current directory on the
+         * default drive: "" at the root directory, or "\\SUBDIR" otherwise.
+         */
+        char cwd[128];
+        size_t cwd_len;
+        int written;
+
+        memset(cwd, 0, sizeof(cwd));
+        if (Dgetpath(cwd, 0) != 0L) {
+            return;
+        }
+        cwd[sizeof(cwd) - 1U] = '\0';
+        cwd_len = strlen(cwd);
+        while (cwd_len > 0U &&
+               (cwd[cwd_len - 1U] == '\\' || cwd[cwd_len - 1U] == '/')) {
+            cwd[--cwd_len] = '\0';
+        }
+
+        if (cwd_len == 0U) {
+            written = snprintf(env->scratch_dir, sizeof(env->scratch_dir),
+                               "%c:\\%s", env->scratch_drive,
+                               SCRATCH_SUBDIR_NAME);
+        } else if (cwd[0] == '\\') {
+            written = snprintf(env->scratch_dir, sizeof(env->scratch_dir),
+                               "%c:%s\\%s", env->scratch_drive, cwd,
+                               SCRATCH_SUBDIR_NAME);
+        } else {
+            written = snprintf(env->scratch_dir, sizeof(env->scratch_dir),
+                               "%c:\\%s\\%s", env->scratch_drive, cwd,
+                               SCRATCH_SUBDIR_NAME);
+        }
+
+        if (written > 0 &&
+            (size_t)written + SCRATCH_FILENAME_RESERVE <
+                sizeof(env->scratch_dir)) {
+            env->scratch_ready = 1;
+        } else {
+            env->scratch_dir[0] = '\0';
+        }
+    }
+}
+
 int bench_run(const struct bench_filter *filter, int gem_active,
               struct bench_report *report)
 {
@@ -471,15 +604,20 @@ int bench_run(const struct bench_filter *filter, int gem_active,
     unsigned int selected = 0;
     unsigned int current = 0;
     int safe_to_continue = 1;
+    int any_disk_selected = 0;
 
     memset(report, 0, sizeof(*report));
     bench_detect_env(&report->env, gem_active);
+    resolve_scratch_dir(&report->env, filter);
 
     ctx.report = report;
 
     for (i = 0; i < BENCH_REGISTRY_COUNT; ++i) {
         if (case_matches_filter(&bench_registry[i], filter)) {
             ++selected;
+            if ((bench_registry[i].flags & BENCH_FLAG_NEEDS_DISK) != 0U) {
+                any_disk_selected = 1;
+            }
         }
     }
     report->cases_selected = selected;
@@ -488,6 +626,23 @@ int bench_run(const struct bench_filter *filter, int gem_active,
                   "timer: _hz_200, 200 Hz (5 ms/tick)",
                   report->env.gemdos_major, report->env.gemdos_minor,
                   (unsigned int)report->env.gemdos_raw);
+
+    if (any_disk_selected) {
+        if (report->env.scratch_ready) {
+            output_printf("Disk scratch directory: %s (drive %c:)",
+                          report->env.scratch_dir,
+                          report->env.scratch_drive != '\0'
+                              ? report->env.scratch_drive
+                              : '?');
+        } else if (report->env.scratch_is_floppy) {
+            output_printf("Disk scratch directory: skipped on floppy drive %c: "
+                          "(use --scratch to override)",
+                          report->env.scratch_drive);
+        } else {
+            output_puts("Disk scratch directory: unavailable (path too long or "
+                        "invalid)");
+        }
+    }
 
     report->env.initial_largest_block = Malloc(-1L);
     if (report->env.initial_largest_block < 0) {
@@ -515,6 +670,18 @@ int bench_run(const struct bench_filter *filter, int gem_active,
         if ((bc->flags & BENCH_FLAG_NEEDS_GEM) != 0U && !gem_active) {
             output_printf("Skipping %s: requires active GEM/AES.", bc->title);
             bench_record_skip(&ctx, bc->subsystem, bc->title, "no GEM/AES");
+            ++report->cases_skipped;
+            continue;
+        }
+
+        if ((bc->flags & BENCH_FLAG_NEEDS_DISK) != 0U &&
+            !report->env.scratch_ready) {
+            const char *reason = report->env.scratch_is_floppy
+                ? "floppy drive (use --scratch)"
+                : "scratch path unavailable";
+
+            output_printf("Skipping %s: %s.", bc->title, reason);
+            bench_record_skip(&ctx, bc->subsystem, bc->title, reason);
             ++report->cases_skipped;
             continue;
         }
