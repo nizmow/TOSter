@@ -18,6 +18,8 @@ struct app_config {
     char log_path[LOG_PATH_MAX];
     int has_log_path;
     int config_invalid;
+    int cli_error;
+    char cli_error_msg[128];
     int list_only;
     struct bench_filter filter;
 };
@@ -187,6 +189,29 @@ static void parse_config_file(struct app_config *cfg)
     (void)Fclose((short)handle);
 }
 
+static int copy_bounded_str(const char *src, char *out, size_t out_size)
+{
+    size_t len;
+
+    if (src == NULL || out_size == 0U) {
+        return 0;
+    }
+    len = strlen(src);
+    if (len == 0U || len >= out_size) {
+        return 0;
+    }
+    memcpy(out, src, len + 1U);
+    return 1;
+}
+
+static void set_cli_error(struct app_config *cfg, const char *msg)
+{
+    if (!cfg->cli_error) {
+        cfg->cli_error = 1;
+        snprintf(cfg->cli_error_msg, sizeof(cfg->cli_error_msg), "%s", msg);
+    }
+}
+
 static void parse_cli_args(int argc, char **argv, struct app_config *cfg)
 {
     int i;
@@ -201,29 +226,61 @@ static void parse_cli_args(int argc, char **argv, struct app_config *cfg)
                 argv[i + 1][0] != '-') {
                 path = argv[++i];
             }
-            snprintf(cfg->log_path, sizeof(cfg->log_path), "%s", path);
-            cfg->has_log_path = 1;
-        } else if (strncmp(arg, "--log=", 6U) == 0 && arg[6] != '\0') {
-            snprintf(cfg->log_path, sizeof(cfg->log_path), "%s", arg + 6);
-            cfg->has_log_path = 1;
-        } else if (strcmp(arg, "--suite") == 0 && i + 1 < argc &&
-                   argv[i + 1][0] != '\0') {
-            snprintf(cfg->filter.suite, sizeof(cfg->filter.suite), "%s",
-                     argv[++i]);
-            cfg->filter.only[0] = '\0';
-        } else if (strncmp(arg, "--suite=", 8U) == 0 && arg[8] != '\0') {
-            snprintf(cfg->filter.suite, sizeof(cfg->filter.suite), "%s",
-                     arg + 8);
-            cfg->filter.only[0] = '\0';
-        } else if (strcmp(arg, "--only") == 0 && i + 1 < argc &&
-                   argv[i + 1][0] != '\0') {
-            snprintf(cfg->filter.only, sizeof(cfg->filter.only), "%s",
-                     argv[++i]);
-            cfg->filter.suite[0] = '\0';
-        } else if (strncmp(arg, "--only=", 7U) == 0 && arg[7] != '\0') {
-            snprintf(cfg->filter.only, sizeof(cfg->filter.only), "%s",
-                     arg + 7);
-            cfg->filter.suite[0] = '\0';
+            if (!copy_bounded_str(path, cfg->log_path, sizeof(cfg->log_path))) {
+                cfg->has_log_path = 0;
+                set_cli_error(cfg, "Error: log path exceeds maximum length.");
+            } else {
+                cfg->has_log_path = 1;
+            }
+        } else if (strncmp(arg, "--log=", 6U) == 0) {
+            if (arg[6] == '\0') {
+                cfg->has_log_path = 0;
+                set_cli_error(cfg, "Error: --log= requires a file path.");
+            } else if (!copy_bounded_str(arg + 6, cfg->log_path,
+                                         sizeof(cfg->log_path))) {
+                cfg->has_log_path = 0;
+                set_cli_error(cfg, "Error: log path exceeds maximum length.");
+            } else {
+                cfg->has_log_path = 1;
+            }
+        } else if (strcmp(arg, "--suite") == 0) {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0' ||
+                argv[i + 1][0] == '-') {
+                set_cli_error(cfg, "Error: --suite requires a subsystem name.");
+            } else if (!copy_bounded_str(argv[++i], cfg->filter.suite,
+                                         sizeof(cfg->filter.suite))) {
+                set_cli_error(cfg, "Error: --suite value exceeds maximum length.");
+            } else {
+                cfg->filter.only[0] = '\0';
+            }
+        } else if (strncmp(arg, "--suite=", 8U) == 0) {
+            if (arg[8] == '\0') {
+                set_cli_error(cfg, "Error: --suite= requires a subsystem name.");
+            } else if (!copy_bounded_str(arg + 8, cfg->filter.suite,
+                                         sizeof(cfg->filter.suite))) {
+                set_cli_error(cfg, "Error: --suite= value exceeds maximum length.");
+            } else {
+                cfg->filter.only[0] = '\0';
+            }
+        } else if (strcmp(arg, "--only") == 0) {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0' ||
+                argv[i + 1][0] == '-') {
+                set_cli_error(cfg, "Error: --only requires a benchmark id.");
+            } else if (!copy_bounded_str(argv[++i], cfg->filter.only,
+                                         sizeof(cfg->filter.only))) {
+                set_cli_error(cfg, "Error: --only value exceeds maximum length.");
+            } else {
+                cfg->filter.suite[0] = '\0';
+            }
+        } else if (strncmp(arg, "--only=", 7U) == 0) {
+            if (arg[7] == '\0') {
+                set_cli_error(cfg, "Error: --only= requires a benchmark id.");
+            } else if (!copy_bounded_str(arg + 7, cfg->filter.only,
+                                         sizeof(cfg->filter.only))) {
+                set_cli_error(cfg, "Error: --only= value exceeds maximum length.");
+            } else {
+                cfg->filter.suite[0] = '\0';
+            }
         } else if (strcmp(arg, "--list") == 0) {
             cfg->list_only = 1;
         }
@@ -241,6 +298,23 @@ int main(int argc, char **argv)
     /* Load TOSTER.CFG first so explicit command-line flags override it. */
     parse_config_file(&cfg);
     parse_cli_args(argc, argv, &cfg);
+
+    /*
+     * Reject malformed or overlong CLI options before opening any log file or
+     * running benchmarks so truncated paths cannot overwrite the wrong file
+     * and empty selectors cannot silently trigger a full run.
+     */
+    if (cfg.cli_error) {
+        (void)ui_init();
+        ui_set_status("TOSter | Invalid command-line option");
+        output_puts(cfg.cli_error_msg);
+        output_puts("Usage: TOSTER.PRG [--log [path]] "
+                    "[--suite name | --only id] [--list]");
+        output_puts("Press any key to return to the desktop.");
+        ui_wait_for_exit();
+        ui_shutdown();
+        return 1;
+    }
 
     if (cfg.has_log_path && !output_open_log(cfg.log_path)) {
         log_open_failed = 1;

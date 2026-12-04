@@ -570,9 +570,27 @@ static int time_malloc_query_sample(struct bench_ctx *ctx, unsigned int holes)
  *   4. If the kernel footprint is unknown or no 13-block verified run exists,
  *      keep the 0-hole baseline and report why fragmented samples were skipped.
  */
+static void record_skipped_query_levels(struct bench_ctx *ctx,
+                                        const unsigned int *hole_steps,
+                                        size_t step_count,
+                                        size_t start_index,
+                                        const char *reason)
+{
+    size_t k;
+
+    for (k = start_index; k < step_count; ++k) {
+        char label[48];
+
+        snprintf(label, sizeof(label), "Malloc(-1) query (%u holes)",
+                 hole_steps[k]);
+        bench_record_skip(ctx, BENCH_SUBSYS_MEMORY, label, reason);
+    }
+}
+
 int bench_memory_malloc_query(struct bench_ctx *ctx)
 {
     static const unsigned int hole_steps[] = { 2U, 4U, 6U };
+    const size_t step_count = sizeof(hole_steps) / sizeof(hole_steps[0]);
     const char *kernel_name = ctx->report->env.kernel_name;
     uintptr_t expected_footprint =
         expected_footprint_for_kernel(ctx->report->env.kernel_kind);
@@ -614,6 +632,11 @@ int bench_memory_malloc_query(struct bench_ctx *ctx)
                       allocated, BATCH_SIZE, cleanup_failures);
         bench_record_fail(ctx, BENCH_SUBSYS_MEMORY, "Malloc(-1) query",
                           "setup allocation failed");
+        if (cleanup_failures != 0) {
+            bench_record_fail(ctx, BENCH_SUBSYS_MEMORY,
+                              "Malloc(-1) batch cleanup",
+                              "Mfree failed during cleanup");
+        }
         return cleanup_failures == 0;
     }
 
@@ -622,6 +645,10 @@ int bench_memory_malloc_query(struct bench_ctx *ctx)
      * of layout verification.
      */
     baseline_ok = time_malloc_query_sample(ctx, 0U);
+    if (!baseline_ok) {
+        record_skipped_query_levels(ctx, hole_steps, step_count, 0U,
+                                    "skipped after baseline failure");
+    }
 
     if (baseline_ok) {
         /* Step 3: Sort in place and verify a contiguous run. */
@@ -683,8 +710,7 @@ int bench_memory_malloc_query(struct bench_ctx *ctx)
                       "(2, 4, 6 holes) - unknown allocation footprint for %s",
                       kernel_name);
         snprintf(reason, sizeof(reason), "unknown footprint (%s)", kernel_name);
-        bench_record_skip(ctx, BENCH_SUBSYS_MEMORY,
-                          "Malloc(-1) query (2/4/6 holes)", reason);
+        record_skipped_query_levels(ctx, hole_steps, step_count, 0U, reason);
     } else if (baseline_ok && best_len < MALLOC_QUERY_MIN_RUN) {
         char reason[BENCH_NOTE_MAX];
 
@@ -693,21 +719,16 @@ int bench_memory_malloc_query(struct bench_ctx *ctx)
                       best_len, MALLOC_QUERY_MIN_RUN);
         snprintf(reason, sizeof(reason), "verified run %u/%u blocks",
                  best_len, MALLOC_QUERY_MIN_RUN);
-        bench_record_skip(ctx, BENCH_SUBSYS_MEMORY,
-                          "Malloc(-1) query (2/4/6 holes)", reason);
+        record_skipped_query_levels(ctx, hole_steps, step_count, 0U, reason);
     } else if (baseline_ok) {
-        unsigned int step_index;
+        size_t step_index;
 
         /*
-         * sizeof(hole_steps) / sizeof(hole_steps[0]) is a standard C idiom
-         * that computes the element count of a fixed-size array at compile
-         * time. Each step frees the next two odd-offset blocks inside the
-         * verified run (best_start + 1, +3, +5, +7, +9, +11), leaving every
-         * even-offset block (best_start + 0, +2, ..., +12) live as a fence.
+         * Each step frees the next two odd-offset blocks inside the verified
+         * run (best_start + 1, +3, +5, +7, +9, +11), leaving every even-offset
+         * block (best_start + 0, +2, ..., +12) live as a fence.
          */
-        for (step_index = 0;
-             step_index < sizeof(hole_steps) / sizeof(hole_steps[0]);
-             ++step_index) {
+        for (step_index = 0; step_index < step_count; ++step_index) {
             unsigned int target_holes = hole_steps[step_index];
 
             while (holes < target_holes) {
@@ -732,10 +753,16 @@ int bench_memory_malloc_query(struct bench_ctx *ctx)
                          target_holes);
                 bench_record_fail(ctx, BENCH_SUBSYS_MEMORY, label,
                                   "hole-free failed");
+                record_skipped_query_levels(ctx, hole_steps, step_count,
+                                            step_index + 1U,
+                                            "skipped after hole-free failure");
                 break;
             }
 
             if (!time_malloc_query_sample(ctx, holes)) {
+                record_skipped_query_levels(ctx, hole_steps, step_count,
+                                            step_index + 1U,
+                                            "skipped after query failure");
                 break;
             }
         }
@@ -746,6 +773,11 @@ int bench_memory_malloc_query(struct bench_ctx *ctx)
     output_printf("  batch cleanup: hole-free failures: %lu; "
                   "cleanup failures: %lu",
                   hole_free_failures, cleanup_failures);
+    if (cleanup_failures != 0) {
+        bench_record_fail(ctx, BENCH_SUBSYS_MEMORY,
+                          "Malloc(-1) batch cleanup",
+                          "Mfree failed during cleanup");
+    }
 
     /*
      * Returning 0 tells the orchestrator to halt further tests if we could not
