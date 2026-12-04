@@ -37,6 +37,7 @@ required=(
     'Maximum simultaneously allocated minimum-size blocks:'
     'Mfree failures while releasing blocks: 0; retry failures: 0'
     'Heap restored to starting largest block: yes'
+    'TOSter Benchmark Report'
     'Returning to desktop.'
 )
 for marker in "${required[@]}"; do
@@ -62,7 +63,11 @@ for order in FIFO LIFO; do
         fail "Missing ${order} freeing timing"
 done
 
-if grep -Eq 'setup stopped|skipped probes|skipped queries|skipped fragmented queries|query failed|Stopping remaining tests|allocation failures: [1-9][0-9]*|query failures: [1-9][0-9]*|Mfree failures: [1-9][0-9]*|Mfree failures while releasing blocks: [1-9][0-9]*|timed Mfree failures: [1-9][0-9]*|cleanup failures: [1-9][0-9]*|retry failures: [1-9][0-9]*|hole-free failures: [1-9][0-9]*' "$log"; then
+if ! grep -Eq '^Run:[[:space:]]+7/7 cases \| 16 passed, 0 skipped, 0 failed[[:space:]]*$' "$log"; then
+    fail 'Summary report does not confirm 7/7 cases with 16 passed, 0 skipped, and 0 failed'
+fi
+
+if grep -Eq 'setup stopped|skipped probes|skipped queries|skipped fragmented queries|query failed|Stopping remaining tests|Warning: run stopped early|Warning: result table full|allocation failures: [1-9][0-9]*|query failures: [1-9][0-9]*|Mfree failures: [1-9][0-9]*|Mfree failures while releasing blocks: [1-9][0-9]*|timed Mfree failures: [1-9][0-9]*|cleanup failures: [1-9][0-9]*|retry failures: [1-9][0-9]*|hole-free failures: [1-9][0-9]*' "$log"; then
     fail 'Benchmark log reports an allocation, query, or cleanup failure'
 fi
 

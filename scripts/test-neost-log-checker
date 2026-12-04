@@ -28,6 +28,8 @@ Largest free block before holes: 100 bytes
 Maximum simultaneously allocated minimum-size blocks: 1
 Mfree failures while releasing blocks: 0; retry failures: 0
 Heap restored to starting largest block: yes
+TOSter Benchmark Report
+Run:    7/7 cases | 16 passed, 0 skipped, 0 failed
 Returning to desktop.
 LOG
 
@@ -53,6 +55,8 @@ for failure in \
     'Malloc(-1) query: skipped fragmented queries (2, 4, 6 holes) - verified run 1 < required 13 blocks' \
     'Largest-block scenario: post-cleanup query failed (-39)' \
     'Stopping remaining tests because memory cleanup failed.' \
+    'Warning: run stopped early after a cleanup failure.' \
+    'Warning: result table full; some rows were omitted.' \
     'allocation failures: 1' \
     'query failures: 1' \
     'Mfree failures: 1' \
@@ -83,4 +87,15 @@ awk '/^Malloc\(-1\) query \(6 holes\):/ { sub(/4096 call attempts/, "14096 call 
     "$good" > "$tmpdir/wrong-malloc-query-count.log"
 expect_rejected 'wrong Malloc(-1) call attempt count (14096)' "$tmpdir/wrong-malloc-query-count.log"
 
-printf 'Benchmark log validator accepts CRLF logs and rejects setup/query/early-stop, zero-block, wrong-count, and missing-output cases.\n'
+grep -v '^TOSter Benchmark Report$' "$good" > "$tmpdir/missing-report.log"
+expect_rejected 'missing benchmark report header' "$tmpdir/missing-report.log"
+
+awk '/^Run:/ { sub(/0 failed/, "1 failed") } { print }' \
+    "$good" > "$tmpdir/failed-report-summary.log"
+expect_rejected 'report summary with failed row' "$tmpdir/failed-report-summary.log"
+
+awk '/^Run:/ { sub(/16 passed/, "1 passed") } { print }' \
+    "$good" > "$tmpdir/short-report-summary.log"
+expect_rejected 'short report summary (1 passed instead of 16)' "$tmpdir/short-report-summary.log"
+
+printf 'Benchmark log validator accepts CRLF logs and rejects setup/query/early-stop, zero-block, wrong-count, report-failure, short-report, and missing-output cases.\n'

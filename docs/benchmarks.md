@@ -150,28 +150,39 @@ rate, which times the full loop with only two clock reads.
 The batch and fragmentation cases hold at most 16 blocks at a time to limit
 pressure on older TOS memory-descriptor pools.
 
-### Display, logging, and returning to the desktop
+### Display, report view, logging, and partial runs
 
 When AES is available, TOSter opens a fullscreen borderless GEM window covering
 the desktop work area below the menu bar, locks screen updates and mouse
 control (`wind_update` + `graf_mouse(M_OFF)`) while benchmarks run, and renders
-word-wrapped output via VDI (`v_gtext`). This prevents background desktop
-redraws on multitasking systems such as MagiC and MiNT, and restores the
-desktop cleanly when the window closes. If AES is not active (for example, when
-launched before GEM starts), TOSter falls back to GEMDOS console output and
-`Cnecin`.
+live progress and word-wrapped log output via VDI (`v_gtext`). This prevents
+background desktop redraws on multitasking systems such as MagiC and MiNT, and
+restores the desktop cleanly when the window closes. If AES is not active (for
+example, when launched before GEM starts), TOSter falls back to GEMDOS console
+output and `Cnecin`.
+
+As benchmarks run, an orchestrator collects structured metrics (latency,
+throughput, byte sizes, counts, and pass/skip/fail status) into static memory
+without using `Malloc`. When the run finishes:
+
+- The formatted **Summary Report** is appended to the output stream (so both
+  `TOSTER.LOG` and console fallback runs end with the report table).
+- In GEM mode, the window switches automatically to the **Report** view. Press
+  `Tab` (or `L` / `R`) to toggle between the **Report** and raw **Log** views,
+  `Up`, `Down`, and `Home` to scroll the active view, `S` to save `TOSTER.LOG`
+  on demand, and any other key to close the window and return to the desktop.
+  In console fallback mode (without AES), the interactive shortcuts are
+  unavailable; any key exits immediately via `Cnecin`.
 
 Log file output is disabled by default so normal desktop runs do not write to
-disk. It can be enabled in three ways:
+disk. Logging and partial-run filtering can be configured via command-line
+options or an optional `TOSTER.CFG` file in the working directory (command-line
+options override `TOSTER.CFG`):
 
-- Pass `--log [path]` (or `-l [path]`, defaulting to `TOSTER.LOG`) on the
-  command line.
-- Place an optional `TOSTER.CFG` file in the working directory containing
-  `log=<path>` (used by headless CI runs).
-- In GEM mode, press `S` at the end-of-run screen to save the buffered report
-  to `TOSTER.LOG`.
-
-In GEM mode, after the benchmarks finish, `Up`, `Down`, and `Home` scroll
-through the buffered output, and any other key closes the window and returns to
-the desktop. In console fallback mode (without AES), the `S` save shortcut and
-scroll keys are unavailable; any key exits immediately via `Cnecin`.
+- `--log [path]` / `-l [path]` / `--log=<path>` (or `log=<path>` in
+  `TOSTER.CFG`, defaulting to `TOSTER.LOG`) enables log file output.
+- `--suite <name>` / `--suite=<name>` (or `suite=<name>` in `TOSTER.CFG`, e.g.
+  `memory` / `mem` / `all`) runs only benchmarks in that subsystem.
+- `--only <id>` / `--only=<id>` (or `only=<id>` in `TOSTER.CFG`, e.g.
+  `mem.query`) runs a single registered benchmark case.
+- `--list` lists all registered benchmark IDs and exits without running them.
