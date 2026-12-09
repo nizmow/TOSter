@@ -93,6 +93,13 @@ static const struct bench_case bench_registry[] = {
         "Fopen/Fclose read-only pairs",
         BENCH_FLAG_NEEDS_DISK,
         bench_fs_fopen_close
+    },
+    {
+        "fs.fcreate",
+        BENCH_SUBSYS_FILESYSTEM,
+        "Fcreate/Fdelete small files",
+        BENCH_FLAG_NEEDS_DISK,
+        bench_fs_create_delete
     }
 };
 

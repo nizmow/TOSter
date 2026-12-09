@@ -19,7 +19,7 @@ API references, source notes, and compatibility caveats are collected in
 | ☑ | GEMDOS memory | `Malloc`, `Mfree`, `Malloc(-1)` | Largest free block after fragmentation |
 | ☑ | GEMDOS memory | `Malloc` | Maximum simultaneous allocations |
 | ☑ | GEMDOS filesystem | `Fopen`, `Fclose` | File opening overhead |
-| ☐ | GEMDOS filesystem | `Fcreate`, `Fdelete` | Small-file creation/deletion |
+| ☑ | GEMDOS filesystem | `Fcreate`, `Fdelete` | Small-file creation/deletion |
 | ☐ | GEMDOS filesystem | `Fread`, `Fwrite` | Sequential and random I/O |
 | ☐ | GEMDOS filesystem | `Fseek` | Seeking within large files |
 | ☐ | GEMDOS filesystem | `Fsfirst`, `Fsnext` | Directory enumeration |

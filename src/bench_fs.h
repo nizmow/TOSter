@@ -4,5 +4,6 @@
 #include "bench.h"
 
 int bench_fs_fopen_close(struct bench_ctx *ctx);
+int bench_fs_create_delete(struct bench_ctx *ctx);
 
 #endif

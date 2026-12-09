@@ -77,6 +77,21 @@ TOSter creates a 1,024-byte test file (`TOSTOPEN.DAT`) inside a temporary
 single loop before deleting the file and folder. This measures how much work
 TOS does to look up a directory entry, open a file handle, and close it again.
 
+### `fs.fcreate` — Small-file creation and deletion
+
+TOSter creates a fresh `TOSTER.TMP` folder and times two complementary
+workloads using 512-byte files (one standard Atari FAT logical sector, so each
+file allocates real data space rather than only a zero-byte directory entry):
+
+- **Immediate cycle:** repeats `Fcreate` → `Fwrite` (512 bytes) → `Fclose` →
+  `Fdelete` 64 times on a single filename (`FCRCYC.DAT`) in an otherwise empty
+  folder. Keeping the directory size constant isolates steady-state creation
+  and deletion cost.
+- **Batch create and batch delete:** creates 64 distinct files (`FCR000.DAT`
+  through `FCR063.DAT`) in one timed pass, then deletes all 64 in a second
+  timed pass. This separates creation from deletion overhead and shows how the
+  filesystem handles multi-sector directory growth and cluster reclamation.
+
 To avoid grinding slow floppy drives by accident, disk benchmarks default to
 `TOSTER.TMP` in the current working directory only when TOSter runs from a hard
 disk (`C:` or higher). On floppy drives (`A:` or `B:`), disk cases are skipped
