@@ -64,3 +64,20 @@ void timing_report_rate(const char *label, uint32_t ticks,
                   label, (unsigned long)ticks, elapsed_ms, operations, unit,
                   microseconds_per_operation, rate_unit);
 }
+
+void timing_report_throughput(const char *label, uint32_t ticks,
+                              unsigned long bytes, unsigned long calls)
+{
+    unsigned long long elapsed_ms = (unsigned long long)ticks * 5ULL;
+    unsigned long kb_per_sec = timing_kb_per_sec(ticks, bytes);
+
+    if (ticks == 0U && bytes > 0UL) {
+        output_printf("%s: 0 ticks (<5 ms), %lu bytes in %lu calls",
+                      label, bytes, calls);
+    } else {
+        output_printf("%s: %lu ticks (%llu ms), %lu bytes in %lu calls, "
+                      "about %lu KB/s",
+                      label, (unsigned long)ticks, elapsed_ms, bytes, calls,
+                      kb_per_sec);
+    }
+}

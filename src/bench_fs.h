@@ -5,5 +5,6 @@
 
 int bench_fs_fopen_close(struct bench_ctx *ctx);
 int bench_fs_create_delete(struct bench_ctx *ctx);
+int bench_fs_read_write(struct bench_ctx *ctx);
 
 #endif
