@@ -88,22 +88,22 @@ if ! grep -Eq '^Fdelete small files \(batch\): .*, 64 file attempts' "$log"; the
     fail 'Fdelete batch did not complete 64 attempts'
 fi
 
-if ! grep -Eq '^Fwrite seq 512 B \(64 KiB\): .*, 65536 bytes in 128 calls' "$log"; then
+if ! grep -Eq '^Fwrite seq 512 B \(64 KiB\): ([0-9]+ ticks \([0-9]+ ms\)|0 ticks \(<5 ms\)), 65536 bytes in 128 calls(, about [0-9]+ KB/s)?[[:space:]]*$' "$log"; then
     fail 'Fwrite seq 512 B (64 KiB) did not complete 65536 bytes in 128 calls'
 fi
-if ! grep -Eq '^Fread seq 512 B \(64 KiB\): .*, 65536 bytes in 128 calls' "$log"; then
+if ! grep -Eq '^Fread seq 512 B \(64 KiB\): ([0-9]+ ticks \([0-9]+ ms\)|0 ticks \(<5 ms\)), 65536 bytes in 128 calls(, about [0-9]+ KB/s)?[[:space:]]*$' "$log"; then
     fail 'Fread seq 512 B (64 KiB) did not complete 65536 bytes in 128 calls'
 fi
-if ! grep -Eq '^Fwrite seq 16 KiB \(256 KiB\): .*, 262144 bytes in 16 calls' "$log"; then
+if ! grep -Eq '^Fwrite seq 16 KiB \(256 KiB\): ([0-9]+ ticks \([0-9]+ ms\)|0 ticks \(<5 ms\)), 262144 bytes in 16 calls(, about [0-9]+ KB/s)?[[:space:]]*$' "$log"; then
     fail 'Fwrite seq 16 KiB (256 KiB) did not complete 262144 bytes in 16 calls'
 fi
-if ! grep -Eq '^Fread seq 16 KiB \(256 KiB\): .*, 262144 bytes in 16 calls' "$log"; then
+if ! grep -Eq '^Fread seq 16 KiB \(256 KiB\): ([0-9]+ ticks \([0-9]+ ms\)|0 ticks \(<5 ms\)), 262144 bytes in 16 calls(, about [0-9]+ KB/s)?[[:space:]]*$' "$log"; then
     fail 'Fread seq 16 KiB (256 KiB) did not complete 262144 bytes in 16 calls'
 fi
-if ! grep -Eq '^Fread random 512 B \(256 KiB\): .*, 128 op attempts' "$log"; then
+if ! grep -Eq '^Fread random 512 B \(256 KiB\): [0-9]+ ticks \([0-9]+ ms\), 128 op attempts, about [0-9]+ us/op[[:space:]]*$' "$log"; then
     fail 'Fread random 512 B (256 KiB) did not complete 128 op attempts'
 fi
-if ! grep -Eq '^Fwrite random 512 B \(256 KiB\): .*, 128 op attempts' "$log"; then
+if ! grep -Eq '^Fwrite random 512 B \(256 KiB\): [0-9]+ ticks \([0-9]+ ms\), 128 op attempts, about [0-9]+ us/op[[:space:]]*$' "$log"; then
     fail 'Fwrite random 512 B (256 KiB) did not complete 128 op attempts'
 fi
 

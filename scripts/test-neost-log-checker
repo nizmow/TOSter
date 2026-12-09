@@ -36,8 +36,8 @@ Fwrite seq 512 B (64 KiB): 10 ticks (50 ms), 65536 bytes in 128 calls, about 128
 Fread seq 512 B (64 KiB): 10 ticks (50 ms), 65536 bytes in 128 calls, about 1280 KB/s
 Fwrite seq 16 KiB (256 KiB): 10 ticks (50 ms), 262144 bytes in 16 calls, about 5120 KB/s
 Fread seq 16 KiB (256 KiB): 10 ticks (50 ms), 262144 bytes in 16 calls, about 5120 KB/s
-Fread random 512 B (256 KiB): 10 ticks, 128 op attempts
-Fwrite random 512 B (256 KiB): 10 ticks, 128 op attempts
+Fread random 512 B (256 KiB): 10 ticks (50 ms), 128 op attempts, about 390 us/op
+Fwrite random 512 B (256 KiB): 10 ticks (50 ms), 128 op attempts, about 390 us/op
 Heap restored to starting largest block: yes
 TOSter Benchmark Report
 Run:    10/10 cases | 26 passed, 0 skipped, 0 failed
@@ -169,5 +169,17 @@ expect_rejected 'negative Fwrite seq 512 B byte count (-65536)' "$tmpdir/negativ
 awk '/^Fread random 512 B \(256 KiB\):/ { sub(/128 op attempts/, "-128 op attempts") } { print }' \
     "$good" > "$tmpdir/negative-fread-rand-count.log"
 expect_rejected 'negative Fread random op attempt count (-128)' "$tmpdir/negative-fread-rand-count.log"
+
+awk '/^Fwrite seq 512 B \(64 KiB\):/ { sub(/65536 bytes in 128 calls/, "512 bytes in 1 calls, 65536 bytes in 128 calls") } { print }' \
+    "$good" > "$tmpdir/spoofed-fwrite-seq-count.log"
+expect_rejected 'wrong Fwrite seq count followed by expected count' "$tmpdir/spoofed-fwrite-seq-count.log"
+
+awk '/^Fread random 512 B \(256 KiB\):/ { sub(/128 op attempts/, "1 op attempts, 128 op attempts") } { print }' \
+    "$good" > "$tmpdir/spoofed-fread-rand-count.log"
+expect_rejected 'wrong Fread random count followed by expected count' "$tmpdir/spoofed-fread-rand-count.log"
+
+awk '/^Fwrite seq 16 KiB \(256 KiB\):/ { sub(/$/, " trailing garbage") } { print }' \
+    "$good" > "$tmpdir/trailing-fwrite-16k.log"
+expect_rejected 'trailing garbage after Fwrite seq 16 KiB line' "$tmpdir/trailing-fwrite-16k.log"
 
 printf 'Benchmark log validator accepts CRLF logs and rejects setup/query/early-stop, zero-block, wrong-count, report-failure, short-report, and missing-output cases.\n'

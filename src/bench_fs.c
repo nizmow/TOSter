@@ -582,12 +582,14 @@ static void run_seq_write_phase(const char *path, unsigned char *buf,
     for (i = 0; i < total_calls; ++i) {
         ++st->calls;
         written = Fwrite((short)handle, chunk_bytes, buf);
+        if (written > 0L) {
+            st->bytes += (unsigned long)written;
+        }
         if (written != chunk_bytes) {
             ++st->io_failures;
             st->last_error = written;
             break;
         }
-        st->bytes += (unsigned long)written;
     }
     close_err = Fclose((short)handle);
     st->ticks = timing_elapsed_ticks(start, timing_read_hz_200());
@@ -633,12 +635,14 @@ static void run_seq_read_phase(const char *path, unsigned char *buf,
     for (i = 0; i < total_calls; ++i) {
         ++st->calls;
         got = Fread((short)handle, chunk_bytes, buf);
+        if (got > 0L) {
+            st->bytes += (unsigned long)got;
+        }
         if (got != chunk_bytes) {
             ++st->io_failures;
             st->last_error = got;
             break;
         }
-        st->bytes += (unsigned long)got;
     }
     st->ticks = timing_elapsed_ticks(start, timing_read_hz_200());
 
@@ -699,12 +703,14 @@ static void run_random_io_phase(const char *path, unsigned char *buf,
         transferred = is_write
             ? Fwrite((short)handle, chunk_bytes, buf)
             : Fread((short)handle, chunk_bytes, buf);
+        if (transferred > 0L) {
+            st->bytes += (unsigned long)transferred;
+        }
         if (transferred != chunk_bytes) {
             ++st->io_failures;
             st->last_error = transferred;
             break;
         }
-        st->bytes += (unsigned long)transferred;
     }
 
     if (is_write) {
