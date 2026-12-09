@@ -11,6 +11,9 @@ Drives NeoST's --server mode dynamically (no fixed --frames guess):
    content and status bar change (Report -> Log view), and pressing Tab a
    second time round-trips back to the exact Report framebuffer.
 4. Presses Space and verifies TOSter writes 'Returning to desktop.' cleanly.
+5. Runs a quick floppy smoke check against build/toster.st via
+   NeoSTHost.prepare_floppy() to confirm the release .st image boots
+   A:\\TOSTER.PRG and skips disk benchmarks on floppy drive A: cleanly.
 """
 
 from __future__ import annotations
@@ -41,10 +44,95 @@ def log_contains(log_path: Path, marker: str) -> bool:
     return marker in log_path.read_text(encoding="latin-1", errors="replace")
 
 
+def run_floppy_smoke(
+    headless: Path,
+    rom: Path,
+    st_image: Path,
+    run_dir: Path,
+    max_frames: int,
+) -> None:
+    """Boot A:\\TOSTER.PRG from a cloned .st floppy and verify floppy-skip guard."""
+    floppy_run_dir = run_dir / "floppy-smoke"
+    floppy_gemdrive = floppy_run_dir / "gemdrive"
+    floppy_gemdrive.mkdir(parents=True, exist_ok=True)
+
+    # Without an ACSI disk mounted, NeoST mounts --gemdos as C: so the guest
+    # can write its smoke-check log there without touching the floppy image.
+    floppy_log = floppy_gemdrive / "FLOPPY.LOG"
+    floppy_console = floppy_run_dir / "console.log"
+    cfg_path = floppy_run_dir / "TOSTER.CFG"
+    cfg_path.write_bytes(b"only=fs.fopen\r\nlog=C:\\FLOPPY.LOG\r\n")
+
+    host = NeoSTHost(
+        headless,
+        rom,
+        floppy_run_dir,
+        options=[
+            "--machine", "st",
+            "--mem", "512k",
+            "--mono",
+            "--console-log", str(floppy_console),
+        ],
+        guest_root=floppy_gemdrive,
+        auto=r"A:\TOSTER.PRG",
+        timeout=120.0,
+    )
+    floppy = host.prepare_floppy("A", st_image)
+    if not floppy.exists("::TOSTER.PRG"):
+        raise RuntimeError(f"Floppy image {st_image} is missing ::TOSTER.PRG")
+    floppy.copy_in(cfg_path, "::TOSTER.CFG")
+
+    with host:
+        done_obs = host.run_until(
+            lambda _obs: log_contains(
+                floppy_log, "Press any key to return to the desktop."
+            ),
+            step=30,
+            max_frames=max_frames,
+        )
+        host.run_until_stable(step=15, stable_steps=2, max_frames=300)
+        if log_contains(floppy_log, "Returning to desktop."):
+            raise RuntimeError("Floppy smoke run exited before keypress")
+
+        host.press_key(SCANCODE_SPACE, frames=2)
+        exit_obs = host.run_until(
+            lambda _obs: log_contains(floppy_log, "Returning to desktop."),
+            step=15,
+            max_frames=600,
+        )
+
+    if not floppy_log.is_file():
+        raise RuntimeError(
+            f"Expected floppy smoke log was not created: {floppy_log}"
+        )
+    text = floppy_log.read_text(encoding="latin-1", errors="replace")
+    expected_markers = (
+        "TOSter Atari TOS benchmark",
+        "Disk scratch directory: skipped on floppy drive A: "
+        "(use --scratch to override)",
+        "Skipping Fopen/Fclose read-only pairs: floppy drive (use --scratch).",
+        "Run:    0/1 cases | 0 passed, 1 skipped, 0 failed",
+        "Returning to desktop.",
+    )
+    missing = [marker for marker in expected_markers if marker not in text]
+    if missing:
+        raise RuntimeError(
+            "Floppy smoke log missing expected output:\n  - "
+            + "\n  - ".join(missing)
+            + f"\nFull log:\n{text}"
+        )
+    print(
+        f"Floppy smoke check passed (A:\\TOSTER.PRG skipped fs.fopen cleanly; "
+        f"finished at frame {done_obs.frame}, exited at frame {exit_obs.frame})"
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=Path("build"))
     parser.add_argument("--hd-image", type=Path, default=None)
+    parser.add_argument("--st-image", type=Path, default=None)
+    parser.add_argument("--skip-floppy", action="store_true")
     parser.add_argument("--rom", default=None)
     parser.add_argument("--max-frames", type=int, default=12000)
     args = parser.parse_args()
@@ -53,6 +141,15 @@ def main() -> int:
     prg_path = build_dir / "toster.prg"
     if not prg_path.is_file():
         print(f"Missing TOSter binary: {prg_path}", file=sys.stderr)
+        return 1
+
+    st_image = (args.st_image or (build_dir / "toster.st")).resolve()
+    if not args.skip_floppy and not st_image.is_file():
+        print(
+            f"Missing TOSter floppy image: {st_image} "
+            f"(run 'make st-image' or pass --skip-floppy)",
+            file=sys.stderr,
+        )
         return 1
 
     hd_image = (args.hd_image or (build_dir / "toster-hd.img")).resolve()
@@ -185,6 +282,9 @@ def main() -> int:
     if not staged_log.is_file():
         raise RuntimeError(f"Expected log file was not created: {staged_log}")
     shutil.copy2(staged_log, out_log)
+
+    if not args.skip_floppy:
+        run_floppy_smoke(headless, rom, st_image, run_dir, args.max_frames)
     return 0
 
 
