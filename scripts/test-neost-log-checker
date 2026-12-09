@@ -29,9 +29,12 @@ Largest free block before holes: 100 bytes
 Maximum simultaneously allocated minimum-size blocks: 1
 Mfree failures while releasing blocks: 0; retry failures: 0
 Fopen/Fclose read-only pairs: 10 ticks, 512 pair attempts
+Fcreate/Fdelete small files (cycle): 10 ticks, 64 cycle attempts
+Fcreate small files (batch): 10 ticks, 64 file attempts
+Fdelete small files (batch): 10 ticks, 64 file attempts
 Heap restored to starting largest block: yes
 TOSter Benchmark Report
-Run:    8/8 cases | 17 passed, 0 skipped, 0 failed
+Run:    9/9 cases | 20 passed, 0 skipped, 0 failed
 Returning to desktop.
 LOG
 
@@ -62,9 +65,15 @@ for failure in \
     'allocation failures: 1' \
     'query failures: 1' \
     'open failures: 1 (last err -33)' \
+    'create failures: 1' \
+    'write failures: 1' \
     'close failures: 1' \
+    'delete failures: 1 (last err -33)' \
     'Fopen/Fclose read-only pairs: setup Dcreate(C:\TOSTER.TMP) failed (-36); refusing to use existing or unwritable directory' \
     'Fopen/Fclose read-only pairs: setup Fcreate(C:\TOSTER.TMP\TOSTOPEN.DAT) failed (-36)' \
+    'Fcreate/Fdelete small files: setup Dcreate(C:\TOSTER.TMP) failed (-36); refusing to use existing or unwritable directory' \
+    'Fcreate small files (batch): skipped after cycle failure' \
+    'Fdelete small files (batch): skipped after batch create failure' \
     'Mfree failures: 1' \
     'timed Mfree failures: 1' \
     'cleanup failures: 1' \
@@ -100,9 +109,9 @@ awk '/^Run:/ { sub(/0 failed/, "1 failed") } { print }' \
     "$good" > "$tmpdir/failed-report-summary.log"
 expect_rejected 'report summary with failed row' "$tmpdir/failed-report-summary.log"
 
-awk '/^Run:/ { sub(/17 passed/, "16 passed") } { print }' \
+awk '/^Run:/ { sub(/20 passed/, "19 passed") } { print }' \
     "$good" > "$tmpdir/short-report-summary.log"
-expect_rejected 'short report summary (16 passed instead of 17)' "$tmpdir/short-report-summary.log"
+expect_rejected 'short report summary (19 passed instead of 20)' "$tmpdir/short-report-summary.log"
 
 grep -v '^Fopen/Fclose read-only pairs:' "$good" > "$tmpdir/missing-fopen.log"
 expect_rejected 'missing Fopen/Fclose output' "$tmpdir/missing-fopen.log"
@@ -110,5 +119,18 @@ expect_rejected 'missing Fopen/Fclose output' "$tmpdir/missing-fopen.log"
 awk '/^Fopen\/Fclose read-only pairs:/ { sub(/512 pair attempts/, "1512 pair attempts") } { print }' \
     "$good" > "$tmpdir/wrong-fopen-count.log"
 expect_rejected 'wrong Fopen/Fclose pair attempt count (1512)' "$tmpdir/wrong-fopen-count.log"
+
+grep -v '^Fcreate/Fdelete small files (cycle):' "$good" > "$tmpdir/missing-fcreate-cycle.log"
+expect_rejected 'missing Fcreate/Fdelete cycle output' "$tmpdir/missing-fcreate-cycle.log"
+
+grep -v '^Fcreate small files (batch):' "$good" > "$tmpdir/missing-fcreate-batch.log"
+expect_rejected 'missing Fcreate batch output' "$tmpdir/missing-fcreate-batch.log"
+
+grep -v '^Fdelete small files (batch):' "$good" > "$tmpdir/missing-fdelete-batch.log"
+expect_rejected 'missing Fdelete batch output' "$tmpdir/missing-fdelete-batch.log"
+
+awk '/^Fcreate small files \(batch\):/ { sub(/64 file attempts/, "164 file attempts") } { print }' \
+    "$good" > "$tmpdir/wrong-fcreate-count.log"
+expect_rejected 'wrong Fcreate batch attempt count (164)' "$tmpdir/wrong-fcreate-count.log"
 
 printf 'Benchmark log validator accepts CRLF logs and rejects setup/query/early-stop, zero-block, wrong-count, report-failure, short-report, and missing-output cases.\n'

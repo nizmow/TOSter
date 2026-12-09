@@ -38,6 +38,9 @@ required=(
     'Maximum simultaneously allocated minimum-size blocks:'
     'Mfree failures while releasing blocks: 0; retry failures: 0'
     'Fopen/Fclose read-only pairs:'
+    'Fcreate/Fdelete small files (cycle):'
+    'Fcreate small files (batch):'
+    'Fdelete small files (batch):'
     'Heap restored to starting largest block: yes'
     'TOSter Benchmark Report'
     'Returning to desktop.'
@@ -69,11 +72,21 @@ if ! grep -Eq '^Fopen/Fclose read-only pairs: .*[^0-9]512 pair attempts' "$log";
     fail 'Fopen/Fclose read-only pairs did not complete 512 attempts'
 fi
 
-if ! grep -Eq '^Run:[[:space:]]+8/8 cases \| 17 passed, 0 skipped, 0 failed[[:space:]]*$' "$log"; then
-    fail 'Summary report does not confirm 8/8 cases with 17 passed, 0 skipped, and 0 failed'
+if ! grep -Eq '^Fcreate/Fdelete small files \(cycle\): .*[^0-9]64 cycle attempts' "$log"; then
+    fail 'Fcreate/Fdelete immediate cycle did not complete 64 attempts'
+fi
+if ! grep -Eq '^Fcreate small files \(batch\): .*[^0-9]64 file attempts' "$log"; then
+    fail 'Fcreate batch did not complete 64 attempts'
+fi
+if ! grep -Eq '^Fdelete small files \(batch\): .*[^0-9]64 file attempts' "$log"; then
+    fail 'Fdelete batch did not complete 64 attempts'
 fi
 
-if grep -Eq 'setup stopped|setup Dcreate|setup Fcreate|setup Fwrite|skipped probes|skipped queries|skipped fragmented queries|query failed|Stopping remaining tests|Warning: run stopped early|Warning: result table full|allocation failures: [1-9][0-9]*|query failures: [1-9][0-9]*|open failures: [1-9][0-9]*|close failures: [1-9][0-9]*|Mfree failures: [1-9][0-9]*|Mfree failures while releasing blocks: [1-9][0-9]*|timed Mfree failures: [1-9][0-9]*|cleanup failures: [1-9][0-9]*|retry failures: [1-9][0-9]*|hole-free failures: [1-9][0-9]*' "$log"; then
+if ! grep -Eq '^Run:[[:space:]]+9/9 cases \| 20 passed, 0 skipped, 0 failed[[:space:]]*$' "$log"; then
+    fail 'Summary report does not confirm 9/9 cases with 20 passed, 0 skipped, and 0 failed'
+fi
+
+if grep -Eq 'setup stopped|setup Dcreate|setup Fcreate|setup Fwrite|skipped probes|skipped queries|skipped fragmented queries|skipped after cycle failure|skipped after batch create failure|query failed|Stopping remaining tests|Warning: run stopped early|Warning: result table full|allocation failures: [1-9][0-9]*|query failures: [1-9][0-9]*|open failures: [1-9][0-9]*|create failures: [1-9][0-9]*|write failures: [1-9][0-9]*|close failures: [1-9][0-9]*|delete failures: [1-9][0-9]*|Mfree failures: [1-9][0-9]*|Mfree failures while releasing blocks: [1-9][0-9]*|timed Mfree failures: [1-9][0-9]*|cleanup failures: [1-9][0-9]*|retry failures: [1-9][0-9]*|hole-free failures: [1-9][0-9]*' "$log"; then
     fail 'Benchmark log reports an allocation, query, or cleanup failure'
 fi
 
