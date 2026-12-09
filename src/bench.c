@@ -107,6 +107,13 @@ static const struct bench_case bench_registry[] = {
         "Fread/Fwrite sequential and random I/O",
         BENCH_FLAG_NEEDS_DISK,
         bench_fs_read_write
+    },
+    {
+        "fs.fseek",
+        BENCH_SUBSYS_FILESYSTEM,
+        "Fseek latency in large files",
+        BENCH_FLAG_NEEDS_DISK,
+        bench_fs_fseek
     }
 };
 

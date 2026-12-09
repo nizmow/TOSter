@@ -114,6 +114,23 @@ Write timers include the closing `Fclose` so dirty GEMDOS sector buffers (BCBs)
 are flushed inside the measured window; read timers open and close outside the
 timed loop to isolate transfer speed from directory lookup overhead.
 
+### `fs.fseek` — Seeking within large files
+
+TOSter creates a 512 KiB test file (`TOSTSEEK.DAT`) inside a fresh `TOSTER.TMP`
+folder using a deterministic byte pattern, closes it, reopens it read-only, and
+times two aspects of `Fseek`:
+
+- **Raw `Fseek` (`0 <-> 512 KiB`):** 64 `Fseek` calls (32 pairs alternating
+  between `SEEK_END` `Fseek(0, handle, 2)` returning `524,288` and `SEEK_SET`
+  `Fseek(0, handle, 0)` returning `0`) without reading data. This exposes
+  whether an OS walks the FAT cluster chain eagerly inside `Fseek` (like
+  EmuTOS) or defers it lazily until the next `Fread` / `Fwrite`.
+- **Materialized `Fseek` + 1-byte `Fread` (`64 KiB`, `256 KiB`, `512 KiB`):**
+  32 probes at each representative offset (`65,536`, `262,144`, and `524,287`).
+  Each probe resets to offset `0` and reads 1 byte before seeking to the target
+  offset and reading 1 byte, forcing a full FAT cluster-chain walk from the
+  start of the file and verifying the byte read at each offset.
+
 To avoid grinding slow floppy drives by accident, disk benchmarks default to
 `TOSTER.TMP` in the current working directory only when TOSter runs from a hard
 disk (`C:` or higher). On floppy drives (`A:` or `B:`), disk cases are skipped
