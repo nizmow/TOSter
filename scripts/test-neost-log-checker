@@ -133,4 +133,16 @@ awk '/^Fcreate small files \(batch\):/ { sub(/64 file attempts/, "164 file attem
     "$good" > "$tmpdir/wrong-fcreate-count.log"
 expect_rejected 'wrong Fcreate batch attempt count (164)' "$tmpdir/wrong-fcreate-count.log"
 
+awk '/^Fcreate small files \(batch\):/ { sub(/64 file attempts/, "-64 file attempts") } { print }' \
+    "$good" > "$tmpdir/negative-fcreate-count.log"
+expect_rejected 'negative Fcreate batch attempt count (-64)' "$tmpdir/negative-fcreate-count.log"
+
+awk '/^Fcreate\/Fdelete small files \(cycle\):/ { sub(/64 cycle attempts/, "-64 cycle attempts") } { print }' \
+    "$good" > "$tmpdir/negative-fcreate-cycle-count.log"
+expect_rejected 'negative Fcreate/Fdelete cycle attempt count (-64)' "$tmpdir/negative-fcreate-cycle-count.log"
+
+awk '/^Fdelete small files \(batch\):/ { sub(/64 file attempts/, "-64 file attempts") } { print }' \
+    "$good" > "$tmpdir/negative-fdelete-count.log"
+expect_rejected 'negative Fdelete batch attempt count (-64)' "$tmpdir/negative-fdelete-count.log"
+
 printf 'Benchmark log validator accepts CRLF logs and rejects setup/query/early-stop, zero-block, wrong-count, report-failure, short-report, and missing-output cases.\n'

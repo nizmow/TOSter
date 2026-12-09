@@ -206,6 +206,12 @@ int bench_fs_create_delete(struct bench_ctx *ctx)
      */
     static unsigned char small_payload[FCREATE_FILE_BYTES];
     static unsigned char batch_created[FCREATE_BATCH_COUNT];
+    /*
+     * Precompute all 64 batch paths in static .bss storage (~7.25 KiB) before
+     * starting the timers so C-library snprintf() formatting and path-length
+     * work are excluded from both batch timings, matching Phase 1.
+     */
+    static char batch_paths[FCREATE_BATCH_COUNT][BENCH_PATH_MAX + 20U];
     const char *scratch_dir = ctx->report->env.scratch_dir;
     char file_path[BENCH_PATH_MAX + 20U];
     long dir_err;
@@ -286,6 +292,10 @@ int bench_fs_create_delete(struct bench_ctx *ctx)
         small_payload[i] = (unsigned char)((i * 3UL + 17UL) & 0xffUL);
     }
     memset(batch_created, 0, sizeof(batch_created));
+    for (i = 0; i < FCREATE_BATCH_COUNT; ++i) {
+        format_batch_file_path(batch_paths[i], sizeof(batch_paths[i]),
+                               scratch_dir, i);
+    }
 
     /*
      * Phase 1: Immediate create/write/close/delete cycle on one filename in an
@@ -356,9 +366,7 @@ int bench_fs_create_delete(struct bench_ctx *ctx)
         start = timing_read_hz_200();
         for (i = 0; i < FCREATE_BATCH_COUNT; ++i) {
             ++batch_create_attempts;
-            format_batch_file_path(file_path, sizeof(file_path),
-                                   scratch_dir, i);
-            handle = Fcreate(file_path, 0);
+            handle = Fcreate(batch_paths[i], 0);
             if (handle < 0L) {
                 ++batch_create_failures;
                 batch_create_last_error = handle;
@@ -399,9 +407,7 @@ int bench_fs_create_delete(struct bench_ctx *ctx)
             start = timing_read_hz_200();
             for (i = 0; i < FCREATE_BATCH_COUNT; ++i) {
                 ++batch_delete_attempts;
-                format_batch_file_path(file_path, sizeof(file_path),
-                                       scratch_dir, i);
-                del_err = Fdelete(file_path);
+                del_err = Fdelete(batch_paths[i]);
                 if (del_err != 0L) {
                     ++batch_delete_failures;
                     batch_delete_last_error = del_err;
@@ -416,9 +422,7 @@ int bench_fs_create_delete(struct bench_ctx *ctx)
         /* Remove any batch files left behind after a create or delete error. */
         for (i = 0; i < FCREATE_BATCH_COUNT; ++i) {
             if (batch_created[i] != 0U) {
-                format_batch_file_path(file_path, sizeof(file_path),
-                                       scratch_dir, i);
-                if (Fdelete(file_path) == 0L) {
+                if (Fdelete(batch_paths[i]) == 0L) {
                     batch_created[i] = 0U;
                 } else {
                     ++batch_cleanup_failures;

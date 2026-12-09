@@ -52,33 +52,33 @@ done
 if ! grep -Eq '^Maximum simultaneously allocated minimum-size blocks: [1-9][0-9]*[[:space:]]*$' "$log"; then
     fail 'Maximum-live-block test did not allocate any blocks'
 fi
-if ! grep -Eq '^Fragmented heap \(8 holes\): .*[^0-9]2048 pair attempts' "$log"; then
+if ! grep -Eq '^Fragmented heap \(8 holes\): .*, 2048 pair attempts' "$log"; then
     fail '8-hole fragmentation probes did not complete'
 fi
 for holes in 0 2 4 6; do
-    if ! grep -Eq "^Malloc\\(-1\\) query \\(${holes} holes\\): .*[^0-9]4096 call attempts" "$log"; then
+    if ! grep -Eq "^Malloc\\(-1\\) query \\(${holes} holes\\): .*, 4096 call attempts" "$log"; then
         fail "${holes}-hole Malloc(-1) queries did not complete"
     fi
 done
 
 for order in FIFO LIFO; do
-    grep -Eq "^${order} allocation: .*[^0-9]8192 call attempts" "$log" ||
+    grep -Eq "^${order} allocation: .*, 8192 call attempts" "$log" ||
         fail "Missing ${order} allocation timing"
-    grep -Eq "^${order} freeing: .*[^0-9]8192 call attempts" "$log" ||
+    grep -Eq "^${order} freeing: .*, 8192 call attempts" "$log" ||
         fail "Missing ${order} freeing timing"
 done
 
-if ! grep -Eq '^Fopen/Fclose read-only pairs: .*[^0-9]512 pair attempts' "$log"; then
+if ! grep -Eq '^Fopen/Fclose read-only pairs: .*, 512 pair attempts' "$log"; then
     fail 'Fopen/Fclose read-only pairs did not complete 512 attempts'
 fi
 
-if ! grep -Eq '^Fcreate/Fdelete small files \(cycle\): .*[^0-9]64 cycle attempts' "$log"; then
+if ! grep -Eq '^Fcreate/Fdelete small files \(cycle\): .*, 64 cycle attempts' "$log"; then
     fail 'Fcreate/Fdelete immediate cycle did not complete 64 attempts'
 fi
-if ! grep -Eq '^Fcreate small files \(batch\): .*[^0-9]64 file attempts' "$log"; then
+if ! grep -Eq '^Fcreate small files \(batch\): .*, 64 file attempts' "$log"; then
     fail 'Fcreate batch did not complete 64 attempts'
 fi
-if ! grep -Eq '^Fdelete small files \(batch\): .*[^0-9]64 file attempts' "$log"; then
+if ! grep -Eq '^Fdelete small files \(batch\): .*, 64 file attempts' "$log"; then
     fail 'Fdelete batch did not complete 64 attempts'
 fi
 
