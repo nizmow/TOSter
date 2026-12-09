@@ -100,6 +100,13 @@ static const struct bench_case bench_registry[] = {
         "Fcreate/Fdelete small files",
         BENCH_FLAG_NEEDS_DISK,
         bench_fs_create_delete
+    },
+    {
+        "fs.io",
+        BENCH_SUBSYS_FILESYSTEM,
+        "Fread/Fwrite sequential and random I/O",
+        BENCH_FLAG_NEEDS_DISK,
+        bench_fs_read_write
     }
 };
 

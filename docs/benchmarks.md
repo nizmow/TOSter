@@ -92,6 +92,28 @@ file allocates real data space rather than only a zero-byte directory entry):
   timed pass. This separates creation from deletion overhead and shows how the
   filesystem handles multi-sector directory growth and cluster reclamation.
 
+### `fs.io` — Sequential and random `Fread` / `Fwrite` I/O
+
+TOSter creates a fresh `TOSTER.TMP` folder and measures both sequential
+throughput (`KB/s`) and random-access latency (`us/op`) across two controlled
+transfer sizes and file sizes, using a 16 KiB static I/O buffer (zero dynamic
+`Malloc()` calls):
+
+- **Sequential 512 B (`64 KiB` file, `TOSTIO51.DAT`):** 128 sequential
+  512-byte `Fwrite` calls followed by 128 sequential 512-byte `Fread` calls.
+  This exposes per-call GEMDOS and FAT overhead on single-sector transfers.
+- **Sequential 16 KiB (`256 KiB` file, `TOSTIO16.DAT`):** 16 sequential
+  16 KiB `Fwrite` calls followed by 16 sequential 16 KiB `Fread` calls. The
+  256 KiB file size exceeds TOS/EmuTOS's small sector cache so transfers hit
+  real media.
+- **Random 512 B (`256 KiB` file):** 128 `Fseek` + `Fread` operations and 128
+  `Fseek` + `Fwrite` operations across precomputed deterministic sector-aligned
+  offsets (with consecutive ops guaranteed to target distinct sectors).
+
+Write timers include the closing `Fclose` so dirty GEMDOS sector buffers (BCBs)
+are flushed inside the measured window; read timers open and close outside the
+timed loop to isolate transfer speed from directory lookup overhead.
+
 To avoid grinding slow floppy drives by accident, disk benchmarks default to
 `TOSTER.TMP` in the current working directory only when TOSter runs from a hard
 disk (`C:` or higher). On floppy drives (`A:` or `B:`), disk cases are skipped

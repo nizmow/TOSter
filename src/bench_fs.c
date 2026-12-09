@@ -33,6 +33,29 @@
 #define FCREATE_CYCLE_FILENAME "FCRCYC.DAT"
 
 /*
+ * Workload parameters for sequential and random Fread/Fwrite benchmarking:
+ * - Two contrasting transfer/file sizes expose the difference between
+ *   per-call GEMDOS/FAT overhead (512 B logical sectors over a 64 KiB file)
+ *   and bulk DMA/ACSI transfer throughput (16 KiB chunks over a 256 KiB file).
+ * - Keeping the static I/O buffer at 16 KiB preserves plenty of free RAM on
+ *   512 KiB ST machines (even under stock TOS 2.06) while 256 KiB on disk
+ *   easily exceeds TOS/EmuTOS's small sector buffer cache (BCB pool) and
+ *   still fits comfortably on an 8 MiB HD image or 720 KiB floppy.
+ * - Random I/O performs 128 deterministic sector-aligned 512 B operations
+ *   across the 256 KiB file using offsets precomputed before starting timers.
+ */
+#define IO_SMALL_CHUNK_BYTES 512L
+#define IO_SMALL_FILE_BYTES 65536UL
+#define IO_SMALL_CALLS (IO_SMALL_FILE_BYTES / (unsigned long)IO_SMALL_CHUNK_BYTES)
+#define IO_LARGE_CHUNK_BYTES 16384L
+#define IO_LARGE_FILE_BYTES 262144UL
+#define IO_LARGE_CALLS (IO_LARGE_FILE_BYTES / (unsigned long)IO_LARGE_CHUNK_BYTES)
+#define IO_RANDOM_CHUNK_BYTES 512L
+#define IO_RANDOM_OPS 128UL
+#define IO_SMALL_FILENAME "TOSTIO51.DAT"
+#define IO_LARGE_FILENAME "TOSTIO16.DAT"
+
+/*
  * Measure GEMDOS Fopen/Fclose overhead on an existing 1024-byte file.
  *
  * In Atari TOS / GEMDOS:
@@ -512,5 +535,501 @@ int bench_fs_create_delete(struct bench_ctx *ctx)
                       "Fdelete small files (batch)",
                       delete_ticks, batch_delete_attempts,
                       "file", delete_status, NULL);
+    return 1;
+}
+
+struct io_phase_stats {
+    uint32_t ticks;
+    unsigned long bytes;
+    unsigned long calls;
+    unsigned long open_failures;
+    unsigned long seek_failures;
+    unsigned long io_failures;
+    unsigned long close_failures;
+    long last_error;
+    int ok;
+};
+
+/*
+ * Run one sequential Fwrite pass on a brand-new file created at path.
+ *
+ * On Atari TOS / GEMDOS (and EmuTOS / MagiC), Fwrite() may leave dirty data
+ * or FAT sectors buffered in the OS sector cache (BCBs) until Fclose()
+ * flushes them to the drive. Including Fclose() inside the timed window
+ * guarantees we measure real flushed writes rather than cached writes.
+ */
+static void run_seq_write_phase(const char *path, unsigned char *buf,
+                                long chunk_bytes, unsigned long total_calls,
+                                int *file_exists, struct io_phase_stats *st)
+{
+    long handle;
+    long written;
+    long close_err;
+    unsigned long i;
+    uint32_t start;
+
+    memset(st, 0, sizeof(*st));
+
+    handle = Fcreate(path, 0);
+    if (handle < 0L) {
+        st->open_failures = 1UL;
+        st->last_error = handle;
+        return;
+    }
+    *file_exists = 1;
+
+    start = timing_read_hz_200();
+    for (i = 0; i < total_calls; ++i) {
+        ++st->calls;
+        written = Fwrite((short)handle, chunk_bytes, buf);
+        if (written != chunk_bytes) {
+            ++st->io_failures;
+            st->last_error = written;
+            break;
+        }
+        st->bytes += (unsigned long)written;
+    }
+    close_err = Fclose((short)handle);
+    st->ticks = timing_elapsed_ticks(start, timing_read_hz_200());
+
+    if (close_err != 0L) {
+        ++st->close_failures;
+        if (st->last_error == 0L) {
+            st->last_error = close_err;
+        }
+    }
+
+    st->ok = (st->open_failures == 0UL && st->io_failures == 0UL &&
+              st->close_failures == 0UL && st->calls == total_calls &&
+              st->bytes == total_calls * (unsigned long)chunk_bytes);
+}
+
+/*
+ * Run one sequential read-only Fread pass over an existing file.
+ * Opening and closing outside the timed window isolates raw Fread() transfer
+ * speed from directory-lookup overhead (which fs.fopen already measures).
+ */
+static void run_seq_read_phase(const char *path, unsigned char *buf,
+                               long chunk_bytes, unsigned long total_calls,
+                               struct io_phase_stats *st)
+{
+    long handle;
+    long got;
+    long close_err;
+    unsigned long i;
+    uint32_t start;
+
+    memset(st, 0, sizeof(*st));
+
+    /* Mode 0 = FO_READ (read-only). */
+    handle = Fopen(path, 0);
+    if (handle < 0L) {
+        st->open_failures = 1UL;
+        st->last_error = handle;
+        return;
+    }
+
+    start = timing_read_hz_200();
+    for (i = 0; i < total_calls; ++i) {
+        ++st->calls;
+        got = Fread((short)handle, chunk_bytes, buf);
+        if (got != chunk_bytes) {
+            ++st->io_failures;
+            st->last_error = got;
+            break;
+        }
+        st->bytes += (unsigned long)got;
+    }
+    st->ticks = timing_elapsed_ticks(start, timing_read_hz_200());
+
+    close_err = Fclose((short)handle);
+    if (close_err != 0L) {
+        ++st->close_failures;
+        if (st->last_error == 0L) {
+            st->last_error = close_err;
+        }
+    }
+
+    st->ok = (st->open_failures == 0UL && st->io_failures == 0UL &&
+              st->close_failures == 0UL && st->calls == total_calls &&
+              st->bytes == total_calls * (unsigned long)chunk_bytes);
+}
+
+/*
+ * Run one deterministic random-access pass (Fseek + Fread or Fseek + Fwrite)
+ * using precomputed sector-aligned offsets so no PRNG arithmetic runs inside
+ * the timed loop.
+ *
+ * In GEMDOS:
+ * - Fseek(offset, handle, 0) seeks from the start of the file (SEEK_SET) and
+ *   returns the resulting absolute byte offset, or a negative error code.
+ * - Fopen(path, 0) opens read-only (FO_READ); Fopen(path, 2) opens read/write
+ *   (FO_RW) without truncating the existing file.
+ */
+static void run_random_io_phase(const char *path, unsigned char *buf,
+                                const long *offsets, unsigned long op_count,
+                                long chunk_bytes, int is_write,
+                                struct io_phase_stats *st)
+{
+    long handle;
+    long pos;
+    long transferred;
+    long close_err;
+    unsigned long i;
+    uint32_t start;
+
+    memset(st, 0, sizeof(*st));
+
+    handle = Fopen(path, is_write ? 2 : 0);
+    if (handle < 0L) {
+        st->open_failures = 1UL;
+        st->last_error = handle;
+        return;
+    }
+
+    start = timing_read_hz_200();
+    for (i = 0; i < op_count; ++i) {
+        ++st->calls;
+        pos = Fseek(offsets[i], (short)handle, 0);
+        if (pos != offsets[i]) {
+            ++st->seek_failures;
+            st->last_error = pos;
+            break;
+        }
+        transferred = is_write
+            ? Fwrite((short)handle, chunk_bytes, buf)
+            : Fread((short)handle, chunk_bytes, buf);
+        if (transferred != chunk_bytes) {
+            ++st->io_failures;
+            st->last_error = transferred;
+            break;
+        }
+        st->bytes += (unsigned long)transferred;
+    }
+
+    if (is_write) {
+        /* Flush dirty BCB sector buffers inside the write timing window. */
+        close_err = Fclose((short)handle);
+        st->ticks = timing_elapsed_ticks(start, timing_read_hz_200());
+    } else {
+        st->ticks = timing_elapsed_ticks(start, timing_read_hz_200());
+        close_err = Fclose((short)handle);
+    }
+
+    if (close_err != 0L) {
+        ++st->close_failures;
+        if (st->last_error == 0L) {
+            st->last_error = close_err;
+        }
+    }
+
+    st->ok = (st->open_failures == 0UL && st->seek_failures == 0UL &&
+              st->io_failures == 0UL && st->close_failures == 0UL &&
+              st->calls == op_count &&
+              st->bytes == op_count * (unsigned long)chunk_bytes);
+}
+
+/*
+ * Measure GEMDOS Fread/Fwrite sequential throughput and random I/O latency
+ * across controlled transfer sizes and file sizes inside a fresh TOSTER.TMP:
+ * 1. Sequential Fwrite / Fread in 512 B chunks over a 64 KiB file (TOSTIO51.DAT)
+ * 2. Sequential Fwrite / Fread in 16 KiB chunks over a 256 KiB file (TOSTIO16.DAT)
+ * 3. Random 512 B Fread / Fwrite (128 precomputed sector offsets) over the
+ *    256 KiB file.
+ */
+int bench_fs_read_write(struct bench_ctx *ctx)
+{
+    /* Static .bss storage keeps zero dynamic Malloc() calls. */
+    static unsigned char io_buf[IO_LARGE_CHUNK_BYTES];
+    static long rand_offsets[IO_RANDOM_OPS];
+    const char *scratch_dir = ctx->report->env.scratch_dir;
+    char small_path[BENCH_PATH_MAX + 20U];
+    char large_path[BENCH_PATH_MAX + 20U];
+    long dir_err;
+    unsigned long i;
+    uint32_t rng_state = 0x544f5338UL; /* Deterministic seed ("TOS8") */
+    unsigned long num_sectors =
+        IO_LARGE_FILE_BYTES / (unsigned long)IO_RANDOM_CHUNK_BYTES;
+    unsigned long prev_sector = num_sectors;
+    int small_exists = 0;
+    int large_exists = 0;
+    unsigned long cleanup_failures = 0;
+    struct io_phase_stats small_wr;
+    struct io_phase_stats small_rd;
+    struct io_phase_stats large_wr;
+    struct io_phase_stats large_rd;
+    struct io_phase_stats rand_rd;
+    struct io_phase_stats rand_wr;
+    int small_rd_ran = 0;
+    int large_wr_ran = 0;
+    int large_rd_ran = 0;
+    int rand_rd_ran = 0;
+    int rand_wr_ran = 0;
+    enum bench_status status;
+
+    output_puts("Running Fread/Fwrite sequential and random I/O benchmarks...");
+
+    if (scratch_dir == NULL || scratch_dir[0] == '\0') {
+        output_puts("Fread/Fwrite I/O: skipped (no scratch dir)");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fwrite seq 512 B (64 KiB)",
+                          "no scratch directory");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fread seq 512 B (64 KiB)",
+                          "no scratch directory");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fwrite seq 16 KiB (256 KiB)",
+                          "no scratch directory");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fread seq 16 KiB (256 KiB)",
+                          "no scratch directory");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fread random 512 B (256 KiB)",
+                          "no scratch directory");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fwrite random 512 B (256 KiB)",
+                          "no scratch directory");
+        return 1;
+    }
+
+    /*
+     * Require a brand-new scratch directory so we never overwrite or remove
+     * pre-existing files inside an existing TOSTER.TMP directory.
+     */
+    dir_err = Dcreate(scratch_dir);
+    if (dir_err != 0L) {
+        output_printf("Fread/Fwrite I/O: setup Dcreate(%s) failed (%ld); "
+                      "refusing to use existing or unwritable directory",
+                      scratch_dir, dir_err);
+        bench_record_fail(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fwrite seq 512 B (64 KiB)",
+                          "Dcreate scratch dir failed");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fread seq 512 B (64 KiB)",
+                          "setup Dcreate failed");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fwrite seq 16 KiB (256 KiB)",
+                          "setup Dcreate failed");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fread seq 16 KiB (256 KiB)",
+                          "setup Dcreate failed");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fread random 512 B (256 KiB)",
+                          "setup Dcreate failed");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fwrite random 512 B (256 KiB)",
+                          "setup Dcreate failed");
+        return 1;
+    }
+
+    snprintf(small_path, sizeof(small_path), "%s\\%s",
+             scratch_dir, IO_SMALL_FILENAME);
+    snprintf(large_path, sizeof(large_path), "%s\\%s",
+             scratch_dir, IO_LARGE_FILENAME);
+
+    /* Fill static payload buffer and precompute deterministic random offsets. */
+    for (i = 0; i < (unsigned long)IO_LARGE_CHUNK_BYTES; ++i) {
+        io_buf[i] = (unsigned char)((i * 5UL + 11UL) & 0xffUL);
+    }
+    for (i = 0; i < IO_RANDOM_OPS; ++i) {
+        unsigned long sector;
+
+        rng_state = rng_state * 1664525UL + 1013904223UL;
+        sector = (unsigned long)((rng_state >> 16) % num_sectors);
+        /* Avoid two consecutive ops hitting the exact same cached sector. */
+        if (sector == prev_sector) {
+            sector = (sector + 17UL) % num_sectors;
+        }
+        prev_sector = sector;
+        rand_offsets[i] = (long)(sector * (unsigned long)IO_RANDOM_CHUNK_BYTES);
+    }
+
+    memset(&small_wr, 0, sizeof(small_wr));
+    memset(&small_rd, 0, sizeof(small_rd));
+    memset(&large_wr, 0, sizeof(large_wr));
+    memset(&large_rd, 0, sizeof(large_rd));
+    memset(&rand_rd, 0, sizeof(rand_rd));
+    memset(&rand_wr, 0, sizeof(rand_wr));
+
+    /* Phase 1: 512 B sequential write & read over a 64 KiB file. */
+    run_seq_write_phase(small_path, io_buf, IO_SMALL_CHUNK_BYTES,
+                        IO_SMALL_CALLS, &small_exists, &small_wr);
+    if (small_wr.ok) {
+        small_rd_ran = 1;
+        run_seq_read_phase(small_path, io_buf, IO_SMALL_CHUNK_BYTES,
+                           IO_SMALL_CALLS, &small_rd);
+    }
+    if (small_exists) {
+        if (Fdelete(small_path) == 0L) {
+            small_exists = 0;
+        } else {
+            ++cleanup_failures;
+        }
+    }
+
+    /*
+     * Phase 2: 16 KiB sequential write & read plus 512 B random read & write
+     * over a 256 KiB file. Skip if the 64 KiB write failed (e.g. disk full).
+     */
+    if (small_wr.ok && cleanup_failures == 0UL) {
+        /* Restore deterministic write pattern in io_buf before writing. */
+        for (i = 0; i < (unsigned long)IO_LARGE_CHUNK_BYTES; ++i) {
+            io_buf[i] = (unsigned char)((i * 5UL + 11UL) & 0xffUL);
+        }
+        large_wr_ran = 1;
+        run_seq_write_phase(large_path, io_buf, IO_LARGE_CHUNK_BYTES,
+                            IO_LARGE_CALLS, &large_exists, &large_wr);
+        if (large_wr.ok) {
+            large_rd_ran = 1;
+            run_seq_read_phase(large_path, io_buf, IO_LARGE_CHUNK_BYTES,
+                               IO_LARGE_CALLS, &large_rd);
+
+            rand_rd_ran = 1;
+            run_random_io_phase(large_path, io_buf, rand_offsets,
+                                IO_RANDOM_OPS, IO_RANDOM_CHUNK_BYTES,
+                                0, &rand_rd);
+
+            rand_wr_ran = 1;
+            run_random_io_phase(large_path, io_buf, rand_offsets,
+                                IO_RANDOM_OPS, IO_RANDOM_CHUNK_BYTES,
+                                1, &rand_wr);
+        }
+        if (large_exists) {
+            if (Fdelete(large_path) == 0L) {
+                large_exists = 0;
+            } else {
+                ++cleanup_failures;
+            }
+        }
+    }
+
+    if (Ddelete(scratch_dir) != 0L) {
+        ++cleanup_failures;
+    }
+
+    /* Log and record Phase 1 results. */
+    timing_report_throughput("Fwrite seq 512 B (64 KiB)",
+                             small_wr.ticks, small_wr.bytes, small_wr.calls);
+    output_printf("  chunk: %ld bytes; open failures: %lu; write failures: %lu; "
+                  "close failures: %lu (last err %ld)",
+                  IO_SMALL_CHUNK_BYTES, small_wr.open_failures,
+                  small_wr.io_failures, small_wr.close_failures,
+                  small_wr.last_error);
+    status = small_wr.ok ? BENCH_STATUS_PASS : BENCH_STATUS_FAIL;
+    bench_record_throughput(ctx, BENCH_SUBSYS_FILESYSTEM,
+                            "Fwrite seq 512 B (64 KiB)",
+                            small_wr.ticks, small_wr.bytes, status, NULL);
+
+    if (small_rd_ran) {
+        timing_report_throughput("Fread seq 512 B (64 KiB)",
+                                 small_rd.ticks, small_rd.bytes, small_rd.calls);
+        output_printf("  chunk: %ld bytes; open failures: %lu; "
+                      "read failures: %lu; close failures: %lu (last err %ld)",
+                      IO_SMALL_CHUNK_BYTES, small_rd.open_failures,
+                      small_rd.io_failures, small_rd.close_failures,
+                      small_rd.last_error);
+        status = (small_rd.ok && (large_wr_ran || cleanup_failures == 0UL))
+            ? BENCH_STATUS_PASS
+            : BENCH_STATUS_FAIL;
+        bench_record_throughput(ctx, BENCH_SUBSYS_FILESYSTEM,
+                                "Fread seq 512 B (64 KiB)",
+                                small_rd.ticks, small_rd.bytes, status, NULL);
+    } else {
+        output_puts("Fread seq 512 B (64 KiB): skipped after small write failure");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fread seq 512 B (64 KiB)",
+                          "skipped after write failure");
+    }
+
+    /* Log and record Phase 2 results. */
+    if (!large_wr_ran) {
+        output_printf("Fwrite seq 16 KiB (256 KiB): skipped after small I/O failure; "
+                      "cleanup failures: %lu", cleanup_failures);
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fwrite seq 16 KiB (256 KiB)",
+                          "skipped after small I/O failure");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fread seq 16 KiB (256 KiB)",
+                          "skipped after small I/O failure");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fread random 512 B (256 KiB)",
+                          "skipped after small I/O failure");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fwrite random 512 B (256 KiB)",
+                          "skipped after small I/O failure");
+        return 1;
+    }
+
+    timing_report_throughput("Fwrite seq 16 KiB (256 KiB)",
+                             large_wr.ticks, large_wr.bytes, large_wr.calls);
+    output_printf("  chunk: %ld bytes; open failures: %lu; write failures: %lu; "
+                  "close failures: %lu (last err %ld)",
+                  IO_LARGE_CHUNK_BYTES, large_wr.open_failures,
+                  large_wr.io_failures, large_wr.close_failures,
+                  large_wr.last_error);
+    status = large_wr.ok ? BENCH_STATUS_PASS : BENCH_STATUS_FAIL;
+    bench_record_throughput(ctx, BENCH_SUBSYS_FILESYSTEM,
+                            "Fwrite seq 16 KiB (256 KiB)",
+                            large_wr.ticks, large_wr.bytes, status, NULL);
+
+    if (!large_rd_ran) {
+        output_printf("Fread seq 16 KiB (256 KiB): skipped after large write failure; "
+                      "cleanup failures: %lu", cleanup_failures);
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fread seq 16 KiB (256 KiB)",
+                          "skipped after write failure");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fread random 512 B (256 KiB)",
+                          "skipped after write failure");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fwrite random 512 B (256 KiB)",
+                          "skipped after write failure");
+        return 1;
+    }
+
+    timing_report_throughput("Fread seq 16 KiB (256 KiB)",
+                             large_rd.ticks, large_rd.bytes, large_rd.calls);
+    output_printf("  chunk: %ld bytes; open failures: %lu; read failures: %lu; "
+                  "close failures: %lu (last err %ld)",
+                  IO_LARGE_CHUNK_BYTES, large_rd.open_failures,
+                  large_rd.io_failures, large_rd.close_failures,
+                  large_rd.last_error);
+    status = large_rd.ok ? BENCH_STATUS_PASS : BENCH_STATUS_FAIL;
+    bench_record_throughput(ctx, BENCH_SUBSYS_FILESYSTEM,
+                            "Fread seq 16 KiB (256 KiB)",
+                            large_rd.ticks, large_rd.bytes, status, NULL);
+
+    if (rand_rd_ran) {
+        timing_report_rate("Fread random 512 B (256 KiB)",
+                           rand_rd.ticks, rand_rd.calls, "op attempts", "op");
+        output_printf("  bytes: %lu; open failures: %lu; seek failures: %lu; "
+                      "read failures: %lu; close failures: %lu (last err %ld)",
+                      rand_rd.bytes, rand_rd.open_failures,
+                      rand_rd.seek_failures, rand_rd.io_failures,
+                      rand_rd.close_failures, rand_rd.last_error);
+        status = rand_rd.ok ? BENCH_STATUS_PASS : BENCH_STATUS_FAIL;
+        bench_record_rate(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fread random 512 B (256 KiB)",
+                          rand_rd.ticks, rand_rd.calls, "op", status, NULL);
+    }
+
+    if (rand_wr_ran) {
+        timing_report_rate("Fwrite random 512 B (256 KiB)",
+                           rand_wr.ticks, rand_wr.calls, "op attempts", "op");
+        output_printf("  bytes: %lu; open failures: %lu; seek failures: %lu; "
+                      "write failures: %lu; close failures: %lu "
+                      "(last err %ld); cleanup failures: %lu",
+                      rand_wr.bytes, rand_wr.open_failures,
+                      rand_wr.seek_failures, rand_wr.io_failures,
+                      rand_wr.close_failures, rand_wr.last_error,
+                      cleanup_failures);
+        status = (rand_wr.ok && cleanup_failures == 0UL)
+            ? BENCH_STATUS_PASS
+            : BENCH_STATUS_FAIL;
+        bench_record_rate(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fwrite random 512 B (256 KiB)",
+                          rand_wr.ticks, rand_wr.calls, "op", status, NULL);
+    }
+
     return 1;
 }

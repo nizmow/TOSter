@@ -10,5 +10,7 @@ unsigned long timing_kb_per_sec(uint32_t ticks, unsigned long bytes);
 void timing_report_rate(const char *label, uint32_t ticks,
                         unsigned long operations, const char *unit,
                         const char *rate_unit);
+void timing_report_throughput(const char *label, uint32_t ticks,
+                              unsigned long bytes, unsigned long calls);
 
 #endif

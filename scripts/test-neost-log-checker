@@ -32,9 +32,15 @@ Fopen/Fclose read-only pairs: 10 ticks, 512 pair attempts
 Fcreate/Fdelete small files (cycle): 10 ticks, 64 cycle attempts
 Fcreate small files (batch): 10 ticks, 64 file attempts
 Fdelete small files (batch): 10 ticks, 64 file attempts
+Fwrite seq 512 B (64 KiB): 10 ticks (50 ms), 65536 bytes in 128 calls, about 1280 KB/s
+Fread seq 512 B (64 KiB): 10 ticks (50 ms), 65536 bytes in 128 calls, about 1280 KB/s
+Fwrite seq 16 KiB (256 KiB): 10 ticks (50 ms), 262144 bytes in 16 calls, about 5120 KB/s
+Fread seq 16 KiB (256 KiB): 10 ticks (50 ms), 262144 bytes in 16 calls, about 5120 KB/s
+Fread random 512 B (256 KiB): 10 ticks, 128 op attempts
+Fwrite random 512 B (256 KiB): 10 ticks, 128 op attempts
 Heap restored to starting largest block: yes
 TOSter Benchmark Report
-Run:    9/9 cases | 20 passed, 0 skipped, 0 failed
+Run:    10/10 cases | 26 passed, 0 skipped, 0 failed
 Returning to desktop.
 LOG
 
@@ -66,7 +72,9 @@ for failure in \
     'query failures: 1' \
     'open failures: 1 (last err -33)' \
     'create failures: 1' \
+    'read failures: 1' \
     'write failures: 1' \
+    'seek failures: 1' \
     'close failures: 1' \
     'delete failures: 1 (last err -33)' \
     'Fopen/Fclose read-only pairs: setup Dcreate(C:\TOSTER.TMP) failed (-36); refusing to use existing or unwritable directory' \
@@ -74,6 +82,9 @@ for failure in \
     'Fcreate/Fdelete small files: setup Dcreate(C:\TOSTER.TMP) failed (-36); refusing to use existing or unwritable directory' \
     'Fcreate small files (batch): skipped after cycle failure' \
     'Fdelete small files (batch): skipped after batch create failure' \
+    'Fread seq 512 B (64 KiB): skipped after small write failure' \
+    'Fwrite seq 16 KiB (256 KiB): skipped after small I/O failure; cleanup failures: 0' \
+    'Fread seq 16 KiB (256 KiB): skipped after large write failure; cleanup failures: 0' \
     'Mfree failures: 1' \
     'timed Mfree failures: 1' \
     'cleanup failures: 1' \
@@ -109,9 +120,9 @@ awk '/^Run:/ { sub(/0 failed/, "1 failed") } { print }' \
     "$good" > "$tmpdir/failed-report-summary.log"
 expect_rejected 'report summary with failed row' "$tmpdir/failed-report-summary.log"
 
-awk '/^Run:/ { sub(/20 passed/, "19 passed") } { print }' \
+awk '/^Run:/ { sub(/26 passed/, "25 passed") } { print }' \
     "$good" > "$tmpdir/short-report-summary.log"
-expect_rejected 'short report summary (19 passed instead of 20)' "$tmpdir/short-report-summary.log"
+expect_rejected 'short report summary (25 passed instead of 26)' "$tmpdir/short-report-summary.log"
 
 grep -v '^Fopen/Fclose read-only pairs:' "$good" > "$tmpdir/missing-fopen.log"
 expect_rejected 'missing Fopen/Fclose output' "$tmpdir/missing-fopen.log"
@@ -144,5 +155,19 @@ expect_rejected 'negative Fcreate/Fdelete cycle attempt count (-64)' "$tmpdir/ne
 awk '/^Fdelete small files \(batch\):/ { sub(/64 file attempts/, "-64 file attempts") } { print }' \
     "$good" > "$tmpdir/negative-fdelete-count.log"
 expect_rejected 'negative Fdelete batch attempt count (-64)' "$tmpdir/negative-fdelete-count.log"
+
+grep -v '^Fread seq 16 KiB (256 KiB):' "$good" > "$tmpdir/missing-fread-16k.log"
+expect_rejected 'missing Fread seq 16 KiB output' "$tmpdir/missing-fread-16k.log"
+
+grep -v '^Fwrite random 512 B (256 KiB):' "$good" > "$tmpdir/missing-fwrite-rand.log"
+expect_rejected 'missing Fwrite random 512 B output' "$tmpdir/missing-fwrite-rand.log"
+
+awk '/^Fwrite seq 512 B \(64 KiB\):/ { sub(/65536 bytes in 128 calls/, "-65536 bytes in 128 calls") } { print }' \
+    "$good" > "$tmpdir/negative-fwrite-bytes.log"
+expect_rejected 'negative Fwrite seq 512 B byte count (-65536)' "$tmpdir/negative-fwrite-bytes.log"
+
+awk '/^Fread random 512 B \(256 KiB\):/ { sub(/128 op attempts/, "-128 op attempts") } { print }' \
+    "$good" > "$tmpdir/negative-fread-rand-count.log"
+expect_rejected 'negative Fread random op attempt count (-128)' "$tmpdir/negative-fread-rand-count.log"
 
 printf 'Benchmark log validator accepts CRLF logs and rejects setup/query/early-stop, zero-block, wrong-count, report-failure, short-report, and missing-output cases.\n'
