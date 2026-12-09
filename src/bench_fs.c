@@ -56,6 +56,35 @@
 #define IO_LARGE_FILENAME "TOSTIO16.DAT"
 
 /*
+ * Workload parameters for large-file Fseek benchmarking:
+ * - A 512 KiB file (512 clusters at 1 KiB/cluster on our 8 MiB FAT16 image)
+ *   gives clear FAT cluster-chain traversal scaling across representative
+ *   offsets (64 KiB, 256 KiB, and the final byte at 512 KiB - 1).
+ * - GEMDOS kernels differ in when they walk the FAT cluster chain: EmuTOS
+ *   walks the chain eagerly inside Fseek(), whereas some alternative
+ *   implementations or XFS drivers may defer cluster resolution until the next
+ *   Fread()/Fwrite(). We therefore time both raw Fseek() calls (64 calls:
+ *   32 pairs of SEEK_END 512 KiB <-> SEEK_SET 0) and materialized Fseek() +
+ *   1-byte Fread() probes that reset to offset 0 each iteration.
+ */
+#define FSEEK_FILE_BYTES 524288UL
+#define FSEEK_WRITE_CALLS (FSEEK_FILE_BYTES / (unsigned long)IO_LARGE_CHUNK_BYTES)
+#define FSEEK_RAW_PAIRS 32UL
+#define FSEEK_RAW_CALLS (FSEEK_RAW_PAIRS * 2UL)
+#define FSEEK_PROBES_PER_OFFSET 32UL
+#define FSEEK_OFFSET_64K 65536L
+#define FSEEK_OFFSET_256K 262144L
+#define FSEEK_OFFSET_512K ((long)(FSEEK_FILE_BYTES - 1UL))
+#define FSEEK_FILENAME "TOSTSEEK.DAT"
+
+/*
+ * Shared 16 KiB static I/O buffer reused across fs.io and fs.fseek so adding
+ * large-file disk benchmarks costs zero extra RAM on 512 KiB ST machines and
+ * performs zero dynamic Malloc() calls.
+ */
+static unsigned char fs_io_buf[IO_LARGE_CHUNK_BYTES];
+
+/*
  * Measure GEMDOS Fopen/Fclose overhead on an existing 1024-byte file.
  *
  * In Atari TOS / GEMDOS:
@@ -746,7 +775,6 @@ static void run_random_io_phase(const char *path, unsigned char *buf,
 int bench_fs_read_write(struct bench_ctx *ctx)
 {
     /* Static .bss storage keeps zero dynamic Malloc() calls. */
-    static unsigned char io_buf[IO_LARGE_CHUNK_BYTES];
     static long rand_offsets[IO_RANDOM_OPS];
     const char *scratch_dir = ctx->report->env.scratch_dir;
     char small_path[BENCH_PATH_MAX + 20U];
@@ -835,7 +863,7 @@ int bench_fs_read_write(struct bench_ctx *ctx)
 
     /* Fill static payload buffer and precompute deterministic random offsets. */
     for (i = 0; i < (unsigned long)IO_LARGE_CHUNK_BYTES; ++i) {
-        io_buf[i] = (unsigned char)((i * 5UL + 11UL) & 0xffUL);
+        fs_io_buf[i] = (unsigned char)((i * 5UL + 11UL) & 0xffUL);
     }
     for (i = 0; i < IO_RANDOM_OPS; ++i) {
         unsigned long sector;
@@ -858,11 +886,11 @@ int bench_fs_read_write(struct bench_ctx *ctx)
     memset(&rand_wr, 0, sizeof(rand_wr));
 
     /* Phase 1: 512 B sequential write & read over a 64 KiB file. */
-    run_seq_write_phase(small_path, io_buf, IO_SMALL_CHUNK_BYTES,
+    run_seq_write_phase(small_path, fs_io_buf, IO_SMALL_CHUNK_BYTES,
                         IO_SMALL_CALLS, &small_exists, &small_wr);
     if (small_wr.ok) {
         small_rd_ran = 1;
-        run_seq_read_phase(small_path, io_buf, IO_SMALL_CHUNK_BYTES,
+        run_seq_read_phase(small_path, fs_io_buf, IO_SMALL_CHUNK_BYTES,
                            IO_SMALL_CALLS, &small_rd);
     }
     if (small_exists) {
@@ -878,25 +906,25 @@ int bench_fs_read_write(struct bench_ctx *ctx)
      * over a 256 KiB file. Skip if the 64 KiB write failed (e.g. disk full).
      */
     if (small_wr.ok && cleanup_failures == 0UL) {
-        /* Restore deterministic write pattern in io_buf before writing. */
+        /* Restore deterministic write pattern in fs_io_buf before writing. */
         for (i = 0; i < (unsigned long)IO_LARGE_CHUNK_BYTES; ++i) {
-            io_buf[i] = (unsigned char)((i * 5UL + 11UL) & 0xffUL);
+            fs_io_buf[i] = (unsigned char)((i * 5UL + 11UL) & 0xffUL);
         }
         large_wr_ran = 1;
-        run_seq_write_phase(large_path, io_buf, IO_LARGE_CHUNK_BYTES,
+        run_seq_write_phase(large_path, fs_io_buf, IO_LARGE_CHUNK_BYTES,
                             IO_LARGE_CALLS, &large_exists, &large_wr);
         if (large_wr.ok) {
             large_rd_ran = 1;
-            run_seq_read_phase(large_path, io_buf, IO_LARGE_CHUNK_BYTES,
+            run_seq_read_phase(large_path, fs_io_buf, IO_LARGE_CHUNK_BYTES,
                                IO_LARGE_CALLS, &large_rd);
 
             rand_rd_ran = 1;
-            run_random_io_phase(large_path, io_buf, rand_offsets,
+            run_random_io_phase(large_path, fs_io_buf, rand_offsets,
                                 IO_RANDOM_OPS, IO_RANDOM_CHUNK_BYTES,
                                 0, &rand_rd);
 
             rand_wr_ran = 1;
-            run_random_io_phase(large_path, io_buf, rand_offsets,
+            run_random_io_phase(large_path, fs_io_buf, rand_offsets,
                                 IO_RANDOM_OPS, IO_RANDOM_CHUNK_BYTES,
                                 1, &rand_wr);
         }
@@ -1035,6 +1063,400 @@ int bench_fs_read_write(struct bench_ctx *ctx)
         bench_record_rate(ctx, BENCH_SUBSYS_FILESYSTEM,
                           "Fwrite random 512 B (256 KiB)",
                           rand_wr.ticks, rand_wr.calls, "op", status, NULL);
+    }
+
+    return 1;
+}
+
+struct fseek_probe_stats {
+    uint32_t ticks;
+    unsigned long attempts;
+    unsigned long completed;
+    unsigned long seek_failures;
+    unsigned long read_failures;
+    unsigned long verify_failures;
+    long last_error;
+    int ok;
+};
+
+/*
+ * Deterministic tag bytes stamped at the start (offset 0) and end (offset
+ * 16383) of each 16 KiB block in TOSTSEEK.DAT. Stamping just 2 bytes per block
+ * avoids refilling 512 KiB byte-by-byte on an 8 MHz 68000 while still giving
+ * unique, verifiable bytes at 0, 64 KiB, 256 KiB, and 512 KiB - 1.
+ */
+static unsigned char fseek_block_start_byte(unsigned long block)
+{
+    return (unsigned char)((0xA0UL + block) & 0xffUL);
+}
+
+static unsigned char fseek_block_end_byte(unsigned long block)
+{
+    return (unsigned char)((0x50UL + block) & 0xffUL);
+}
+
+static unsigned char fseek_expected_byte(unsigned long offset)
+{
+    unsigned long block = offset / (unsigned long)IO_LARGE_CHUNK_BYTES;
+    unsigned long within = offset % (unsigned long)IO_LARGE_CHUNK_BYTES;
+
+    if (within == 0UL) {
+        return fseek_block_start_byte(block);
+    }
+    if (within == (unsigned long)IO_LARGE_CHUNK_BYTES - 1UL) {
+        return fseek_block_end_byte(block);
+    }
+    return (unsigned char)((within * 5UL + 11UL) & 0xffUL);
+}
+
+/*
+ * Time `FSEEK_PROBES_PER_OFFSET` materialized seeks to `target_offset`.
+ *
+ * Each probe resets the file position to offset 0 and reads 1 byte (putting
+ * the OS cluster cursor back at cluster 0), then seeks to `target_offset` and
+ * reads 1 byte to force FAT cluster-chain traversal even on kernels like TOS
+ * and EmuTOS that defer cluster walks out of Fseek() into Fread().
+ */
+static void run_fseek_offset_probe(short handle, long target_offset,
+                                   unsigned char expected_zero,
+                                   unsigned char expected_target,
+                                   struct fseek_probe_stats *st)
+{
+    unsigned char byte_zero = 0;
+    unsigned char byte_target = 0;
+    long pos;
+    long got;
+    unsigned long i;
+    uint32_t start;
+
+    memset(st, 0, sizeof(*st));
+
+    start = timing_read_hz_200();
+    for (i = 0; i < FSEEK_PROBES_PER_OFFSET; ++i) {
+        ++st->attempts;
+
+        pos = Fseek(0L, handle, 0);
+        if (pos != 0L) {
+            ++st->seek_failures;
+            st->last_error = pos;
+            break;
+        }
+        got = Fread(handle, 1L, &byte_zero);
+        if (got != 1L) {
+            ++st->read_failures;
+            st->last_error = got;
+            break;
+        }
+        if (byte_zero != expected_zero) {
+            ++st->verify_failures;
+            break;
+        }
+
+        pos = Fseek(target_offset, handle, 0);
+        if (pos != target_offset) {
+            ++st->seek_failures;
+            st->last_error = pos;
+            break;
+        }
+        got = Fread(handle, 1L, &byte_target);
+        if (got != 1L) {
+            ++st->read_failures;
+            st->last_error = got;
+            break;
+        }
+        if (byte_target != expected_target) {
+            ++st->verify_failures;
+            break;
+        }
+
+        ++st->completed;
+    }
+    st->ticks = timing_elapsed_ticks(start, timing_read_hz_200());
+
+    st->ok = (st->seek_failures == 0UL && st->read_failures == 0UL &&
+              st->verify_failures == 0UL &&
+              st->completed == FSEEK_PROBES_PER_OFFSET);
+}
+
+/*
+ * Measure GEMDOS Fseek latency at representative offsets in a 512 KiB file
+ * inside a fresh TOSTER.TMP directory:
+ * 1. Raw Fseek() calls alternating SEEK_END(0) <-> SEEK_SET(0) (64 calls)
+ * 2. Materialized Fseek() + 1-byte Fread() probes at 64 KiB, 256 KiB, and
+ *    512 KiB - 1 (32 probes each, verifying the byte read at each offset).
+ */
+int bench_fs_fseek(struct bench_ctx *ctx)
+{
+    static const struct {
+        const char *label;
+        long offset;
+    } probe_levels[3] = {
+        { "Fseek + 1B read (64 KiB)",  FSEEK_OFFSET_64K },
+        { "Fseek + 1B read (256 KiB)", FSEEK_OFFSET_256K },
+        { "Fseek + 1B read (512 KiB)", FSEEK_OFFSET_512K }
+    };
+    const char *scratch_dir = ctx->report->env.scratch_dir;
+    char file_path[BENCH_PATH_MAX + 20U];
+    long dir_err;
+    long handle;
+    long written;
+    long close_err;
+    long pos;
+    unsigned long block;
+    unsigned long i;
+    uint32_t start;
+    uint32_t raw_ticks = 0;
+    unsigned long raw_attempts = 0;
+    unsigned long raw_completed = 0;
+    unsigned long raw_seek_failures = 0;
+    long raw_last_error = 0;
+    int raw_ok = 0;
+    unsigned long open_failures = 0;
+    unsigned long close_failures = 0;
+    unsigned long cleanup_failures = 0;
+    long io_last_error = 0;
+    struct fseek_probe_stats probes[3];
+    unsigned char expected_zero;
+    enum bench_status status;
+
+    output_puts("Running Fseek large-file benchmarks...");
+
+    if (scratch_dir == NULL || scratch_dir[0] == '\0') {
+        output_puts("Fseek in large files: skipped (no scratch dir)");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fseek raw (0 <-> 512 KiB)",
+                          "no scratch directory");
+        for (i = 0; i < 3UL; ++i) {
+            bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                              probe_levels[i].label,
+                              "no scratch directory");
+        }
+        return 1;
+    }
+
+    /*
+     * Require a brand-new scratch directory so we never overwrite or remove
+     * pre-existing files inside an existing TOSTER.TMP directory.
+     */
+    dir_err = Dcreate(scratch_dir);
+    if (dir_err != 0L) {
+        output_printf("Fseek in large files: setup Dcreate(%s) failed (%ld); "
+                      "refusing to use existing or unwritable directory",
+                      scratch_dir, dir_err);
+        bench_record_fail(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fseek raw (0 <-> 512 KiB)",
+                          "Dcreate scratch dir failed");
+        for (i = 0; i < 3UL; ++i) {
+            bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                              probe_levels[i].label,
+                              "setup Dcreate failed");
+        }
+        return 1;
+    }
+
+    snprintf(file_path, sizeof(file_path), "%s\\%s",
+             scratch_dir, FSEEK_FILENAME);
+
+    /* Create and populate a 512 KiB file with a deterministic byte pattern. */
+    handle = Fcreate(file_path, 0);
+    if (handle < 0L) {
+        output_printf("Fseek in large files: setup Fcreate(%s) failed (%ld)",
+                      file_path, handle);
+        if (Ddelete(scratch_dir) != 0L) {
+            ++cleanup_failures;
+        }
+        bench_record_fail(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fseek raw (0 <-> 512 KiB)",
+                          "Fcreate setup failed");
+        for (i = 0; i < 3UL; ++i) {
+            bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                              probe_levels[i].label,
+                              "setup Fcreate failed");
+        }
+        return 1;
+    }
+
+    /* Initialize the 16 KiB buffer once, then stamp unique start/end tags per block. */
+    for (i = 0; i < (unsigned long)IO_LARGE_CHUNK_BYTES; ++i) {
+        fs_io_buf[i] = (unsigned char)((i * 5UL + 11UL) & 0xffUL);
+    }
+    for (block = 0; block < FSEEK_WRITE_CALLS; ++block) {
+        fs_io_buf[0] = fseek_block_start_byte(block);
+        fs_io_buf[IO_LARGE_CHUNK_BYTES - 1] = fseek_block_end_byte(block);
+        written = Fwrite((short)handle, IO_LARGE_CHUNK_BYTES, fs_io_buf);
+        if (written != IO_LARGE_CHUNK_BYTES) {
+            (void)Fclose((short)handle);
+            output_printf("Fseek in large files: setup Fwrite failed at block "
+                          "%lu/%lu (wrote %ld/%ld bytes)",
+                          block, FSEEK_WRITE_CALLS,
+                          written, IO_LARGE_CHUNK_BYTES);
+            if (Fdelete(file_path) != 0L) {
+                ++cleanup_failures;
+            }
+            if (Ddelete(scratch_dir) != 0L) {
+                ++cleanup_failures;
+            }
+            bench_record_fail(ctx, BENCH_SUBSYS_FILESYSTEM,
+                              "Fseek raw (0 <-> 512 KiB)",
+                              "Fwrite setup failed");
+            for (i = 0; i < 3UL; ++i) {
+                bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                                  probe_levels[i].label,
+                                  "setup Fwrite failed");
+            }
+            return 1;
+        }
+    }
+
+    close_err = Fclose((short)handle);
+    if (close_err != 0L) {
+        output_printf("Fseek in large files: setup Fclose failed (%ld)",
+                      close_err);
+        if (Fdelete(file_path) != 0L) {
+            ++cleanup_failures;
+        }
+        if (Ddelete(scratch_dir) != 0L) {
+            ++cleanup_failures;
+        }
+        bench_record_fail(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fseek raw (0 <-> 512 KiB)",
+                          "Fclose setup failed");
+        for (i = 0; i < 3UL; ++i) {
+            bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                              probe_levels[i].label,
+                              "setup Fclose failed");
+        }
+        return 1;
+    }
+
+    memset(probes, 0, sizeof(probes));
+    expected_zero = fseek_expected_byte(0UL);
+
+    /* Open read-only (FO_READ) after Fclose flushed the 512 KiB file. */
+    handle = Fopen(file_path, 0);
+    if (handle < 0L) {
+        open_failures = 1UL;
+        io_last_error = handle;
+    } else {
+        /*
+         * Phase 1: Raw Fseek() alternating SEEK_SET(0) and SEEK_END(0)
+         * (returning 0 and 524288 respectively) without reading bytes.
+         */
+        start = timing_read_hz_200();
+        for (i = 0; i < FSEEK_RAW_PAIRS; ++i) {
+            ++raw_attempts;
+            pos = Fseek(0L, (short)handle, 2);
+            if (pos != (long)FSEEK_FILE_BYTES) {
+                ++raw_seek_failures;
+                raw_last_error = pos;
+                break;
+            }
+            ++raw_completed;
+
+            ++raw_attempts;
+            pos = Fseek(0L, (short)handle, 0);
+            if (pos != 0L) {
+                ++raw_seek_failures;
+                raw_last_error = pos;
+                break;
+            }
+            ++raw_completed;
+        }
+        raw_ticks = timing_elapsed_ticks(start, timing_read_hz_200());
+
+        raw_ok = (raw_seek_failures == 0UL &&
+                  raw_completed == FSEEK_RAW_CALLS);
+
+        /*
+         * Phase 2: Materialized Fseek() + 1-byte Fread() at 64 KiB, 256 KiB,
+         * and 512 KiB - 1.
+         */
+        for (i = 0; i < 3UL; ++i) {
+            unsigned char expected_target =
+                fseek_expected_byte((unsigned long)probe_levels[i].offset);
+
+            run_fseek_offset_probe((short)handle, probe_levels[i].offset,
+                                   expected_zero, expected_target,
+                                   &probes[i]);
+        }
+
+        close_err = Fclose((short)handle);
+        if (close_err != 0L) {
+            close_failures = 1UL;
+            io_last_error = close_err;
+        }
+    }
+
+    if (Fdelete(file_path) != 0L) {
+        ++cleanup_failures;
+    }
+    if (Ddelete(scratch_dir) != 0L) {
+        ++cleanup_failures;
+    }
+
+    if (open_failures != 0UL) {
+        output_printf("Fseek raw (0 <-> 512 KiB): open failures: %lu "
+                      "(last err %ld); cleanup failures: %lu",
+                      open_failures, io_last_error, cleanup_failures);
+        bench_record_fail(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fseek raw (0 <-> 512 KiB)",
+                          "Fopen failed");
+        for (i = 0; i < 3UL; ++i) {
+            bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                              probe_levels[i].label,
+                              "Fopen failed");
+        }
+        return 1;
+    }
+
+    timing_report_rate("Fseek raw (0 <-> 512 KiB)",
+                       raw_ticks, raw_attempts, "call attempts", "call");
+    output_printf("  file size: %lu bytes; completed calls: %lu/%lu; "
+                  "seek failures: %lu (last err %ld)",
+                  FSEEK_FILE_BYTES, raw_completed, FSEEK_RAW_CALLS,
+                  raw_seek_failures, raw_last_error);
+    status = raw_ok ? BENCH_STATUS_PASS : BENCH_STATUS_FAIL;
+    bench_record_rate(ctx, BENCH_SUBSYS_FILESYSTEM,
+                      "Fseek raw (0 <-> 512 KiB)",
+                      raw_ticks, raw_attempts, "call", status, NULL);
+
+    for (i = 0; i < 3UL; ++i) {
+        int is_last = (i == 2UL);
+
+        timing_report_rate(probe_levels[i].label,
+                           probes[i].ticks, probes[i].attempts,
+                           "probe attempts", "probe");
+        if (is_last) {
+            output_printf("  offset: %ld bytes; completed probes: %lu/%lu; "
+                          "seek failures: %lu; read failures: %lu; "
+                          "verify failures: %lu (last err %ld); "
+                          "close failures: %lu; cleanup failures: %lu",
+                          probe_levels[i].offset,
+                          probes[i].completed, FSEEK_PROBES_PER_OFFSET,
+                          probes[i].seek_failures, probes[i].read_failures,
+                          probes[i].verify_failures,
+                          probes[i].last_error != 0L
+                              ? probes[i].last_error
+                              : io_last_error,
+                          close_failures, cleanup_failures);
+            status = (probes[i].ok && close_failures == 0UL &&
+                      cleanup_failures == 0UL)
+                ? BENCH_STATUS_PASS
+                : BENCH_STATUS_FAIL;
+        } else {
+            output_printf("  offset: %ld bytes; completed probes: %lu/%lu; "
+                          "seek failures: %lu; read failures: %lu; "
+                          "verify failures: %lu (last err %ld)",
+                          probe_levels[i].offset,
+                          probes[i].completed, FSEEK_PROBES_PER_OFFSET,
+                          probes[i].seek_failures, probes[i].read_failures,
+                          probes[i].verify_failures, probes[i].last_error);
+            status = probes[i].ok ? BENCH_STATUS_PASS : BENCH_STATUS_FAIL;
+        }
+        bench_record_rate(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          probe_levels[i].label,
+                          probes[i].ticks, probes[i].attempts,
+                          "probe", status, NULL);
     }
 
     return 1;

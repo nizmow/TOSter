@@ -21,7 +21,7 @@ API references, source notes, and compatibility caveats are collected in
 | ☑ | GEMDOS filesystem | `Fopen`, `Fclose` | File opening overhead |
 | ☑ | GEMDOS filesystem | `Fcreate`, `Fdelete` | Small-file creation/deletion |
 | ☑ | GEMDOS filesystem | `Fread`, `Fwrite` | Sequential and random I/O |
-| ☐ | GEMDOS filesystem | `Fseek` | Seeking within large files |
+| ☑ | GEMDOS filesystem | `Fseek` | Seeking within large files |
 | ☐ | GEMDOS filesystem | `Fsfirst`, `Fsnext` | Directory enumeration |
 | ☐ | GEMDOS filesystem | `Dcreate`, `Ddelete` | Directory operations |
 | ☐ | GEMDOS process | `Pexec` | Process loading and execution |
