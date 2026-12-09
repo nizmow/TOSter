@@ -3,8 +3,8 @@ ARG TOOLCHAIN_IMAGE=localhost/toster-atari-toolchain:latest
 FROM docker.io/library/debian:trixie-slim AS neost-fetch
 ARG NEOST_URL=https://github.com/habib256/neost/releases/download/0.6.5/NeoST-0.6.5-x86_64.AppImage
 ARG NEOST_SHA256=a37c54c65ef882be8ed8cb1f75f87b548692d53bad13849b6244f0e8a24d3af8
-ARG NEOST_MCP_URL=https://codeload.github.com/nizmow/NeoST-MCP/tar.gz/refs/tags/v0.2.0
-ARG NEOST_MCP_SHA256=d91d1c0f716509cf0ef74dd0eb2bffbf1ef955d9eca9b27e5f32f30781911e0c
+ARG NEOST_MCP_URL=https://codeload.github.com/nizmow/NeoST-MCP/tar.gz/refs/tags/v0.3.0
+ARG NEOST_MCP_SHA256=333c7acd67144817cdfe4fe368896034b5e5eea5b3313a151eda0b1c87e00dab
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
@@ -36,5 +36,5 @@ RUN test -x /opt/neost/usr/bin/neost-headless \
     && test -f /opt/neost/usr/roms/etos192us.img \
     && test "${ATARI_TOOLCHAIN_CONTAINER:-}" = 1 \
     && neost-headless --version \
-    && python3 -c 'import unittest, neost_mcp.core' \
+    && python3 -c 'import unittest, neost_mcp, neost_mcp.core; assert neost_mcp.__version__ == "0.3.0"' \
     && command -v mcopy > /dev/null
