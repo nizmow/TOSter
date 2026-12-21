@@ -134,6 +134,27 @@ times two aspects of `Fseek`:
   file so each probe traverses the FAT chain again (filesystems or XFS drivers
   that cache cluster mappings per file may still avoid a full walk).
 
+### `fs.fsfirst` — Directory enumeration (`Fsfirst` / `Fsnext`)
+
+TOSter creates 64 empty 8.3 files (`FCR000.DAT` through `FCR063.DAT`) inside a
+fresh `TOSTER.TMP` subdirectory (avoiding FAT12/FAT16 root-directory entry
+limits and forcing the directory to span multiple 512-byte sectors), saves the
+active GEMDOS Disk Transfer Address (`Fgetdta`) and installs a private `_DTA`
+buffer (`Fsetdta`), then times 32 full directory scans using `Fsfirst` with
+wildcard `FCR*.DAT` (attribute `0`, normal files) followed by `Fsnext` until
+`ENMFIL` (`-49`) in a single `_hz_200` bracket.
+
+Each scan must return all 64 files (in any order) and end cleanly with
+`ENMFIL`; `Fsfirst` returning `EFILNF` (`-33`, no match), unexpected GEMDOS
+errors, wrong entry counts, or cleanup errors mark the benchmark failed. On
+every exit path, TOSter restores the original DTA, deletes only the files it
+created, and removes `TOSTER.TMP`.
+
+Because the 64 files are created immediately before scanning and the loop scans
+the same directory 32 times, measurements under NeoST/EmuTOS reflect
+warm-cache directory traversal. Real Atari TOS and FreeMiNT/XFS drivers can
+differ in wildcard matching rules and directory-sector caching.
+
 To avoid grinding slow floppy drives by accident, disk benchmarks default to
 `TOSTER.TMP` in the current working directory only when TOSter runs from a hard
 disk (`C:` or higher). On floppy drives (`A:` or `B:`), disk cases are skipped
