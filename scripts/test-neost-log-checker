@@ -38,9 +38,13 @@ Fwrite seq 16 KiB (256 KiB): 10 ticks (50 ms), 262144 bytes in 16 calls, about 5
 Fread seq 16 KiB (256 KiB): 10 ticks (50 ms), 262144 bytes in 16 calls, about 5120 KB/s
 Fread random 512 B (256 KiB): 10 ticks (50 ms), 128 op attempts, about 390 us/op
 Fwrite random 512 B (256 KiB): 10 ticks (50 ms), 128 op attempts, about 390 us/op
+Fseek raw (0 <-> 512 KiB): 10 ticks (50 ms), 64 call attempts, about 781 us/call
+Fseek + 1B read (64 KiB): 10 ticks (50 ms), 32 probe attempts, about 1562 us/probe
+Fseek + 1B read (256 KiB): 20 ticks (100 ms), 32 probe attempts, about 3125 us/probe
+Fseek + 1B read (512 KiB): 40 ticks (200 ms), 32 probe attempts, about 6250 us/probe
 Heap restored to starting largest block: yes
 TOSter Benchmark Report
-Run:    10/10 cases | 26 passed, 0 skipped, 0 failed
+Run:    11/11 cases | 30 passed, 0 skipped, 0 failed
 Returning to desktop.
 LOG
 
@@ -75,8 +79,10 @@ for failure in \
     'read failures: 1' \
     'write failures: 1' \
     'seek failures: 1' \
+    'verify failures: 1' \
     'close failures: 1' \
     'delete failures: 1 (last err -33)' \
+    'Fseek in large files: setup Fclose failed (-36)' \
     'Fopen/Fclose read-only pairs: setup Dcreate(C:\TOSTER.TMP) failed (-36); refusing to use existing or unwritable directory' \
     'Fopen/Fclose read-only pairs: setup Fcreate(C:\TOSTER.TMP\TOSTOPEN.DAT) failed (-36)' \
     'Fcreate/Fdelete small files: setup Dcreate(C:\TOSTER.TMP) failed (-36); refusing to use existing or unwritable directory' \
@@ -120,9 +126,9 @@ awk '/^Run:/ { sub(/0 failed/, "1 failed") } { print }' \
     "$good" > "$tmpdir/failed-report-summary.log"
 expect_rejected 'report summary with failed row' "$tmpdir/failed-report-summary.log"
 
-awk '/^Run:/ { sub(/26 passed/, "25 passed") } { print }' \
+awk '/^Run:/ { sub(/30 passed/, "29 passed") } { print }' \
     "$good" > "$tmpdir/short-report-summary.log"
-expect_rejected 'short report summary (25 passed instead of 26)' "$tmpdir/short-report-summary.log"
+expect_rejected 'short report summary (29 passed instead of 30)' "$tmpdir/short-report-summary.log"
 
 grep -v '^Fopen/Fclose read-only pairs:' "$good" > "$tmpdir/missing-fopen.log"
 expect_rejected 'missing Fopen/Fclose output' "$tmpdir/missing-fopen.log"
@@ -181,5 +187,19 @@ expect_rejected 'wrong Fread random count followed by expected count' "$tmpdir/s
 awk '/^Fwrite seq 16 KiB \(256 KiB\):/ { sub(/$/, " trailing garbage") } { print }' \
     "$good" > "$tmpdir/trailing-fwrite-16k.log"
 expect_rejected 'trailing garbage after Fwrite seq 16 KiB line' "$tmpdir/trailing-fwrite-16k.log"
+
+grep -v '^Fseek raw (0 <-> 512 KiB):' "$good" > "$tmpdir/missing-fseek-raw.log"
+expect_rejected 'missing Fseek raw output' "$tmpdir/missing-fseek-raw.log"
+
+grep -v '^Fseek + 1B read (512 KiB):' "$good" > "$tmpdir/missing-fseek-512k.log"
+expect_rejected 'missing Fseek 512 KiB probe output' "$tmpdir/missing-fseek-512k.log"
+
+awk '/^Fseek raw \(0 <-> 512 KiB\):/ { sub(/64 call attempts/, "-64 call attempts") } { print }' \
+    "$good" > "$tmpdir/negative-fseek-raw.log"
+expect_rejected 'negative Fseek raw call count (-64)' "$tmpdir/negative-fseek-raw.log"
+
+awk '/^Fseek \+ 1B read \(256 KiB\):/ { sub(/32 probe attempts/, "1 probe attempts, 32 probe attempts") } { print }' \
+    "$good" > "$tmpdir/spoofed-fseek-256k.log"
+expect_rejected 'wrong Fseek 256 KiB probe count followed by expected count' "$tmpdir/spoofed-fseek-256k.log"
 
 printf 'Benchmark log validator accepts CRLF logs and rejects setup/query/early-stop, zero-block, wrong-count, report-failure, short-report, and missing-output cases.\n'
