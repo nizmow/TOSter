@@ -51,6 +51,7 @@ required=(
     'Fseek + 1B read (64 KiB):'
     'Fseek + 1B read (256 KiB):'
     'Fseek + 1B read (512 KiB):'
+    'Fsfirst/Fsnext dir enum (64 files):'
     'Heap restored to starting largest block: yes'
     'TOSter Benchmark Report'
     'Returning to desktop.'
@@ -120,11 +121,18 @@ for offset_label in '64 KiB' '256 KiB' '512 KiB'; do
     fi
 done
 
-if ! grep -Eq '^Run:[[:space:]]+11/11 cases \| 30 passed, 0 skipped, 0 failed[[:space:]]*$' "$log"; then
-    fail 'Summary report does not confirm 11/11 cases with 30 passed, 0 skipped, and 0 failed'
+if ! grep -Eq '^Fsfirst/Fsnext dir enum \(64 files\): [0-9]+ ticks \([0-9]+ ms\), 32 scan attempts, about [0-9]+ us/scan[[:space:]]*$' "$log"; then
+    fail 'Fsfirst/Fsnext dir enum (64 files) did not complete 32 scan attempts'
+fi
+if ! grep -Eq '^[[:space:]]+pattern: C:\\TOSTER\.TMP\\FCR\*\.DAT; files: 64; completed scans: 32/32; total entries: 2048; search failures: 0 \(last err 0\); count failures: 0; cleanup failures: 0[[:space:]]*$' "$log"; then
+    fail 'Fsfirst/Fsnext detail line did not confirm 32/32 scans and 2048 entries'
 fi
 
-if grep -Eq 'setup stopped|setup Dcreate|setup Fcreate|setup Fwrite|setup Fclose|skipped probes|skipped queries|skipped fragmented queries|skipped after cycle failure|skipped after batch create failure|skipped after small write failure|skipped after small I/O failure|skipped after large write failure|query failed|Stopping remaining tests|Warning: run stopped early|Warning: result table full|allocation failures: [1-9][0-9]*|query failures: [1-9][0-9]*|open failures: [1-9][0-9]*|create failures: [1-9][0-9]*|read failures: [1-9][0-9]*|write failures: [1-9][0-9]*|seek failures: [1-9][0-9]*|verify failures: [1-9][0-9]*|close failures: [1-9][0-9]*|delete failures: [1-9][0-9]*|Mfree failures: [1-9][0-9]*|Mfree failures while releasing blocks: [1-9][0-9]*|timed Mfree failures: [1-9][0-9]*|cleanup failures: [1-9][0-9]*|retry failures: [1-9][0-9]*|hole-free failures: [1-9][0-9]*' "$log"; then
+if ! grep -Eq '^Run:[[:space:]]+12/12 cases \| 31 passed, 0 skipped, 0 failed[[:space:]]*$' "$log"; then
+    fail 'Summary report does not confirm 12/12 cases with 31 passed, 0 skipped, and 0 failed'
+fi
+
+if grep -Eq 'setup stopped|setup Dcreate|setup Fcreate|setup Fwrite|setup Fclose|skipped probes|skipped queries|skipped fragmented queries|skipped after cycle failure|skipped after batch create failure|skipped after small write failure|skipped after small I/O failure|skipped after large write failure|query failed|Stopping remaining tests|Warning: run stopped early|Warning: result table full|allocation failures: [1-9][0-9]*|query failures: [1-9][0-9]*|open failures: [1-9][0-9]*|create failures: [1-9][0-9]*|read failures: [1-9][0-9]*|write failures: [1-9][0-9]*|seek failures: [1-9][0-9]*|verify failures: [1-9][0-9]*|search failures: [1-9][0-9]*|count failures: [1-9][0-9]*|close failures: [1-9][0-9]*|delete failures: [1-9][0-9]*|Mfree failures: [1-9][0-9]*|Mfree failures while releasing blocks: [1-9][0-9]*|timed Mfree failures: [1-9][0-9]*|cleanup failures: [1-9][0-9]*|retry failures: [1-9][0-9]*|hole-free failures: [1-9][0-9]*' "$log"; then
     fail 'Benchmark log reports an allocation, query, or cleanup failure'
 fi
 

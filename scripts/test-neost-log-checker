@@ -42,9 +42,11 @@ Fseek raw (0 <-> 512 KiB): 10 ticks (50 ms), 64 call attempts, about 781 us/call
 Fseek + 1B read (64 KiB): 10 ticks (50 ms), 32 probe attempts, about 1562 us/probe
 Fseek + 1B read (256 KiB): 20 ticks (100 ms), 32 probe attempts, about 3125 us/probe
 Fseek + 1B read (512 KiB): 40 ticks (200 ms), 32 probe attempts, about 6250 us/probe
+Fsfirst/Fsnext dir enum (64 files): 10 ticks (50 ms), 32 scan attempts, about 1562 us/scan
+  pattern: C:\TOSTER.TMP\FCR*.DAT; files: 64; completed scans: 32/32; total entries: 2048; search failures: 0 (last err 0); count failures: 0; cleanup failures: 0
 Heap restored to starting largest block: yes
 TOSter Benchmark Report
-Run:    11/11 cases | 30 passed, 0 skipped, 0 failed
+Run:    12/12 cases | 31 passed, 0 skipped, 0 failed
 Returning to desktop.
 LOG
 
@@ -80,8 +82,11 @@ for failure in \
     'write failures: 1' \
     'seek failures: 1' \
     'verify failures: 1' \
+    'search failures: 1 (last err -33)' \
+    'count failures: 1' \
     'close failures: 1' \
     'delete failures: 1 (last err -33)' \
+    'Fsfirst/Fsnext dir enum (64 files): setup Dcreate(C:\TOSTER.TMP) failed (-36); refusing to use existing or unwritable directory' \
     'Fseek in large files: setup Fclose failed (-36)' \
     'Fopen/Fclose read-only pairs: setup Dcreate(C:\TOSTER.TMP) failed (-36); refusing to use existing or unwritable directory' \
     'Fopen/Fclose read-only pairs: setup Fcreate(C:\TOSTER.TMP\TOSTOPEN.DAT) failed (-36)' \
@@ -126,9 +131,9 @@ awk '/^Run:/ { sub(/0 failed/, "1 failed") } { print }' \
     "$good" > "$tmpdir/failed-report-summary.log"
 expect_rejected 'report summary with failed row' "$tmpdir/failed-report-summary.log"
 
-awk '/^Run:/ { sub(/30 passed/, "29 passed") } { print }' \
+awk '/^Run:/ { sub(/31 passed/, "30 passed") } { print }' \
     "$good" > "$tmpdir/short-report-summary.log"
-expect_rejected 'short report summary (29 passed instead of 30)' "$tmpdir/short-report-summary.log"
+expect_rejected 'short report summary (30 passed instead of 31)' "$tmpdir/short-report-summary.log"
 
 grep -v '^Fopen/Fclose read-only pairs:' "$good" > "$tmpdir/missing-fopen.log"
 expect_rejected 'missing Fopen/Fclose output' "$tmpdir/missing-fopen.log"
@@ -201,5 +206,24 @@ expect_rejected 'negative Fseek raw call count (-64)' "$tmpdir/negative-fseek-ra
 awk '/^Fseek \+ 1B read \(256 KiB\):/ { sub(/32 probe attempts/, "1 probe attempts, 32 probe attempts") } { print }' \
     "$good" > "$tmpdir/spoofed-fseek-256k.log"
 expect_rejected 'wrong Fseek 256 KiB probe count followed by expected count' "$tmpdir/spoofed-fseek-256k.log"
+
+grep -v '^Fsfirst/Fsnext dir enum (64 files):' "$good" > "$tmpdir/missing-fsfirst.log"
+expect_rejected 'missing Fsfirst/Fsnext output' "$tmpdir/missing-fsfirst.log"
+
+awk '/^Fsfirst\/Fsnext dir enum \(64 files\):/ { sub(/32 scan attempts/, "-32 scan attempts") } { print }' \
+    "$good" > "$tmpdir/negative-fsfirst.log"
+expect_rejected 'negative Fsfirst/Fsnext scan count (-32)' "$tmpdir/negative-fsfirst.log"
+
+awk '/^Fsfirst\/Fsnext dir enum \(64 files\):/ { sub(/32 scan attempts/, "1 scan attempts, 32 scan attempts") } { print }' \
+    "$good" > "$tmpdir/spoofed-fsfirst.log"
+expect_rejected 'wrong Fsfirst/Fsnext scan count followed by expected count' "$tmpdir/spoofed-fsfirst.log"
+
+awk '/completed scans: 32\/32;/ { sub(/32\/32/, "31/32") } { print }' \
+    "$good" > "$tmpdir/short-fsfirst-scans.log"
+expect_rejected 'contradictory Fsfirst/Fsnext completed scans (31/32)' "$tmpdir/short-fsfirst-scans.log"
+
+awk '/total entries: 2048;/ { sub(/2048/, "2047") } { print }' \
+    "$good" > "$tmpdir/wrong-fsfirst-entries.log"
+expect_rejected 'contradictory Fsfirst/Fsnext total entries (2047)' "$tmpdir/wrong-fsfirst-entries.log"
 
 printf 'Benchmark log validator accepts CRLF logs and rejects setup/query/early-stop, zero-block, wrong-count, report-failure, short-report, and missing-output cases.\n'

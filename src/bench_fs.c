@@ -78,11 +78,39 @@
 #define FSEEK_FILENAME "TOSTSEEK.DAT"
 
 /*
+ * Workload parameters for Fsfirst/Fsnext directory enumeration benchmarking:
+ * - Creating 64 empty 8.3 files (FCR000.DAT .. FCR063.DAT) inside a fresh
+ *   TOSTER.TMP subdirectory avoids FAT12/FAT16 root-directory slot limits
+ *   and forces the subdirectory to span multiple 512-byte sectors (64 files *
+ *   32 bytes/entry = 2,048 bytes, plus "." and ".." = 4+ directory sectors).
+ * - Running 32 full directory scans inside one _hz_200 timing bracket visits
+ *   2,048 matched entries (plus 32 terminating Fsnext() calls), giving a
+ *   clean tick count while staying quick on real ST/ACSI media.
+ * - GEMDOS trap_1 error codes are negative 32-bit longs: EFILNF (-33) means
+ *   "no matching file" from Fsfirst(), while ENMFIL (-49) means "no more
+ *   matching files" at the normal end of an Fsnext() loop.
+ */
+#define FSFIRST_FILE_COUNT 64UL
+#define FSFIRST_SCAN_COUNT 32UL
+#define FSFIRST_PATTERN "FCR*.DAT"
+#define GEMDOS_ENMFIL (-49L)
+
+/*
  * Shared 16 KiB static I/O buffer reused across fs.io and fs.fseek so adding
  * large-file disk benchmarks costs zero extra RAM on 512 KiB ST machines and
  * performs zero dynamic Malloc() calls.
  */
 static unsigned char fs_io_buf[IO_LARGE_CHUNK_BYTES];
+
+/*
+ * Shared batch filename table and created-file flags in static .bss (~7.5 KiB)
+ * reused across fs.fcreate and fs.fsfirst so neither case performs dynamic
+ * Malloc() calls or inflates RAM footprint on 512 KiB ST machines.
+ */
+static unsigned char fs_batch_created[FCREATE_BATCH_COUNT];
+static char fs_batch_paths[FCREATE_BATCH_COUNT][BENCH_PATH_MAX + 20U];
+_Static_assert(FSFIRST_FILE_COUNT <= FCREATE_BATCH_COUNT,
+               "fs_batch_* buffers must hold FSFIRST_FILE_COUNT entries");
 
 /*
  * Measure GEMDOS Fopen/Fclose overhead on an existing 1024-byte file.
@@ -252,18 +280,11 @@ static void format_batch_file_path(char *out, size_t out_size,
 int bench_fs_create_delete(struct bench_ctx *ctx)
 {
     /*
-     * Keep payload and created-file tracking in static .bss storage so this
-     * benchmark performs zero Malloc() calls and never perturbs the GEMDOS
-     * heap between cases.
+     * Keep payload in static .bss storage (alongside the shared
+     * fs_batch_created / fs_batch_paths tables) so this benchmark performs
+     * zero Malloc() calls and never perturbs the GEMDOS heap between cases.
      */
     static unsigned char small_payload[FCREATE_FILE_BYTES];
-    static unsigned char batch_created[FCREATE_BATCH_COUNT];
-    /*
-     * Precompute all 64 batch paths in static .bss storage (~7.25 KiB) before
-     * starting the timers so C-library snprintf() formatting and path-length
-     * work are excluded from both batch timings, matching Phase 1.
-     */
-    static char batch_paths[FCREATE_BATCH_COUNT][BENCH_PATH_MAX + 20U];
     const char *scratch_dir = ctx->report->env.scratch_dir;
     char file_path[BENCH_PATH_MAX + 20U];
     long dir_err;
@@ -343,9 +364,9 @@ int bench_fs_create_delete(struct bench_ctx *ctx)
     for (i = 0; i < (unsigned long)FCREATE_FILE_BYTES; ++i) {
         small_payload[i] = (unsigned char)((i * 3UL + 17UL) & 0xffUL);
     }
-    memset(batch_created, 0, sizeof(batch_created));
+    memset(fs_batch_created, 0, sizeof(fs_batch_created));
     for (i = 0; i < FCREATE_BATCH_COUNT; ++i) {
-        format_batch_file_path(batch_paths[i], sizeof(batch_paths[i]),
+        format_batch_file_path(fs_batch_paths[i], sizeof(fs_batch_paths[i]),
                                scratch_dir, i);
     }
 
@@ -418,13 +439,13 @@ int bench_fs_create_delete(struct bench_ctx *ctx)
         start = timing_read_hz_200();
         for (i = 0; i < FCREATE_BATCH_COUNT; ++i) {
             ++batch_create_attempts;
-            handle = Fcreate(batch_paths[i], 0);
+            handle = Fcreate(fs_batch_paths[i], 0);
             if (handle < 0L) {
                 ++batch_create_failures;
                 batch_create_last_error = handle;
                 break;
             }
-            batch_created[i] = 1U;
+            fs_batch_created[i] = 1U;
 
             written = Fwrite((short)handle, FCREATE_FILE_BYTES, small_payload);
             close_err = Fclose((short)handle);
@@ -459,13 +480,13 @@ int bench_fs_create_delete(struct bench_ctx *ctx)
             start = timing_read_hz_200();
             for (i = 0; i < FCREATE_BATCH_COUNT; ++i) {
                 ++batch_delete_attempts;
-                del_err = Fdelete(batch_paths[i]);
+                del_err = Fdelete(fs_batch_paths[i]);
                 if (del_err != 0L) {
                     ++batch_delete_failures;
                     batch_delete_last_error = del_err;
                     break;
                 }
-                batch_created[i] = 0U;
+                fs_batch_created[i] = 0U;
                 ++batch_deleted_count;
             }
             delete_ticks = timing_elapsed_ticks(start, timing_read_hz_200());
@@ -473,9 +494,9 @@ int bench_fs_create_delete(struct bench_ctx *ctx)
 
         /* Remove any batch files left behind after a create or delete error. */
         for (i = 0; i < FCREATE_BATCH_COUNT; ++i) {
-            if (batch_created[i] != 0U) {
-                if (Fdelete(batch_paths[i]) == 0L) {
-                    batch_created[i] = 0U;
+            if (fs_batch_created[i] != 0U) {
+                if (Fdelete(fs_batch_paths[i]) == 0L) {
+                    fs_batch_created[i] = 0U;
                 } else {
                     ++batch_cleanup_failures;
                 }
@@ -1472,5 +1493,243 @@ int bench_fs_fseek(struct bench_ctx *ctx)
                           "probe", status, NULL);
     }
 
+    return 1;
+}
+
+/*
+ * Measure GEMDOS Fsfirst()/Fsnext() directory enumeration latency across a
+ * populated 64-file subdirectory inside a fresh TOSTER.TMP directory.
+ *
+ * How directory searching works in Atari TOS / GEMDOS:
+ * - Unlike POSIX opendir()/readdir(), classic GEMDOS has no directory handle.
+ *   Instead, each process has one active 44-byte Disk Transfer Address (_DTA)
+ *   buffer. The OS uses the first 21 bytes internally to remember where it is
+ *   in the directory scan and fills the remaining fields (attribute, time,
+ *   date, file size, and 8.3 dta_name) with each matched entry.
+ * - By default, a newly launched program's DTA overlaps the 128-byte command
+ *   line in its Basepage. Always save the active DTA with Fgetdta(), install
+ *   a private _DTA with Fsetdta(), and restore the original DTA before
+ *   returning so nothing in the caller or C runtime is clobbered.
+ * - Fsfirst(pattern, attr) starts a search and returns 0 when at least one
+ *   entry matches, or EFILNF (-33) when nothing matches. Passing attr = 0
+ *   matches ordinary files (not subdirectories or volume labels).
+ * - Fsnext() advances through remaining entries using the state saved in the
+ *   active _DTA, returning 0 for each additional match and ENMFIL (-49) once
+ *   the end of the directory is reached. That final ENMFIL call is the normal
+ *   terminator of every scan, so we include it inside the timed loop.
+ */
+int bench_fs_fsfirst(struct bench_ctx *ctx)
+{
+    static _DTA search_dta;
+    const char *scratch_dir = ctx->report->env.scratch_dir;
+    char search_pattern[BENCH_PATH_MAX + 20U];
+    _DTA *saved_dta = NULL;
+    int dta_changed = 0;
+    int dir_created = 0;
+    int setup_failed = 0;
+    const char *setup_stage = NULL;
+    long setup_error = 0;
+    unsigned long setup_index = 0;
+    long dir_err;
+    long handle;
+    long close_err;
+    long search_err;
+    unsigned long i;
+    unsigned long scan;
+    uint32_t start;
+    uint32_t ticks = 0;
+    unsigned long scan_attempts = 0;
+    unsigned long scans_completed = 0;
+    unsigned long total_entries = 0;
+    unsigned long search_failures = 0;
+    unsigned long count_failures = 0;
+    unsigned long cleanup_failures = 0;
+    long last_error = 0;
+    enum bench_status status;
+
+    output_puts("Running Fsfirst/Fsnext directory enumeration...");
+
+    if (scratch_dir == NULL || scratch_dir[0] == '\0') {
+        output_puts("Fsfirst/Fsnext dir enum (64 files): skipped (no scratch dir)");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fsfirst/Fsnext dir enum (64 files)",
+                          "no scratch directory");
+        return 1;
+    }
+
+    /*
+     * Require a brand-new scratch directory so we never disturb pre-existing
+     * files inside an existing TOSTER.TMP directory and never hit FAT12/FAT16
+     * root-directory entry limits.
+     */
+    dir_err = Dcreate(scratch_dir);
+    if (dir_err != 0L) {
+        output_printf("Fsfirst/Fsnext dir enum (64 files): setup Dcreate(%s) "
+                      "failed (%ld); refusing to use existing or unwritable "
+                      "directory",
+                      scratch_dir, dir_err);
+        bench_record_fail(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fsfirst/Fsnext dir enum (64 files)",
+                          "Dcreate scratch dir failed");
+        return 1;
+    }
+    dir_created = 1;
+
+    memset(fs_batch_created, 0, sizeof(fs_batch_created));
+    for (i = 0; i < FSFIRST_FILE_COUNT; ++i) {
+        format_batch_file_path(fs_batch_paths[i], sizeof(fs_batch_paths[i]),
+                               scratch_dir, i);
+    }
+    snprintf(search_pattern, sizeof(search_pattern), "%s\\%s",
+             scratch_dir, FSFIRST_PATTERN);
+
+    /*
+     * Populate 64 empty 8.3 files (FCR000.DAT .. FCR063.DAT) before timing.
+     * Each file is closed immediately after creation so no handles remain open
+     * during enumeration or on error paths.
+     */
+    for (i = 0; i < FSFIRST_FILE_COUNT; ++i) {
+        handle = Fcreate(fs_batch_paths[i], 0);
+        if (handle < 0L) {
+            setup_failed = 1;
+            setup_stage = "Fcreate";
+            setup_error = handle;
+            setup_index = i;
+            break;
+        }
+        fs_batch_created[i] = 1U;
+
+        close_err = Fclose((short)handle);
+        if (close_err != 0L) {
+            setup_failed = 1;
+            setup_stage = "Fclose";
+            setup_error = close_err;
+            setup_index = i;
+            break;
+        }
+    }
+
+    if (!setup_failed) {
+        /*
+         * Save the caller's DTA and switch to our private _DTA buffer before
+         * issuing any Fsfirst()/Fsnext() calls.
+         */
+        saved_dta = Fgetdta();
+        memset(&search_dta, 0, sizeof(search_dta));
+        Fsetdta(&search_dta);
+        dta_changed = 1;
+
+        /*
+         * Time 32 warm full-directory scans in a single _hz_200 bracket.
+         * Entries may be returned in any order; each scan must find all 64
+         * files and terminate cleanly with Fsnext() == ENMFIL (-49).
+         */
+        start = timing_read_hz_200();
+        for (scan = 0; scan < FSFIRST_SCAN_COUNT; ++scan) {
+            unsigned long matches = 0;
+            int scan_failed = 0;
+
+            ++scan_attempts;
+            search_err = Fsfirst(search_pattern, 0);
+            if (search_err != 0L) {
+                /*
+                 * Includes EFILNF (-33, no matching files) as well as any
+                 * unexpected GEMDOS I/O or path error.
+                 */
+                ++search_failures;
+                last_error = search_err;
+                break;
+            }
+            ++matches;
+
+            for (;;) {
+                search_err = Fsnext();
+                if (search_err == GEMDOS_ENMFIL) {
+                    break;
+                }
+                if (search_err != 0L) {
+                    ++search_failures;
+                    last_error = search_err;
+                    scan_failed = 1;
+                    break;
+                }
+                ++matches;
+                if (matches > FSFIRST_FILE_COUNT) {
+                    ++count_failures;
+                    scan_failed = 1;
+                    break;
+                }
+            }
+
+            if (scan_failed) {
+                break;
+            }
+            total_entries += matches;
+            if (matches != FSFIRST_FILE_COUNT) {
+                ++count_failures;
+                break;
+            }
+            ++scans_completed;
+        }
+        ticks = timing_elapsed_ticks(start, timing_read_hz_200());
+    }
+
+    /*
+     * Unconditional cleanup on every exit path: restore the original DTA if
+     * we changed it, delete only the files we created, and remove only the
+     * TOSTER.TMP directory we created.
+     */
+    if (dta_changed) {
+        Fsetdta(saved_dta);
+        dta_changed = 0;
+    }
+
+    for (i = 0; i < FSFIRST_FILE_COUNT; ++i) {
+        if (fs_batch_created[i] != 0U) {
+            if (Fdelete(fs_batch_paths[i]) == 0L) {
+                fs_batch_created[i] = 0U;
+            } else {
+                ++cleanup_failures;
+            }
+        }
+    }
+
+    if (dir_created) {
+        if (Ddelete(scratch_dir) != 0L) {
+            ++cleanup_failures;
+        }
+    }
+
+    if (setup_failed) {
+        output_printf("Fsfirst/Fsnext dir enum (64 files): setup %s failed at "
+                      "file %lu/%lu (%ld); cleanup failures: %lu",
+                      setup_stage, setup_index + 1UL, FSFIRST_FILE_COUNT,
+                      setup_error, cleanup_failures);
+        bench_record_fail(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Fsfirst/Fsnext dir enum (64 files)",
+                          cleanup_failures != 0UL
+                              ? "setup + cleanup failed"
+                              : "setup failed");
+        return 1;
+    }
+
+    timing_report_rate("Fsfirst/Fsnext dir enum (64 files)",
+                       ticks, scan_attempts, "scan attempts", "scan");
+    output_printf("  pattern: %s; files: %lu; completed scans: %lu/%lu; "
+                  "total entries: %lu; search failures: %lu (last err %ld); "
+                  "count failures: %lu; cleanup failures: %lu",
+                  search_pattern, FSFIRST_FILE_COUNT, scans_completed,
+                  FSFIRST_SCAN_COUNT, total_entries, search_failures,
+                  last_error, count_failures, cleanup_failures);
+
+    status = (search_failures == 0UL && count_failures == 0UL &&
+              cleanup_failures == 0UL &&
+              scans_completed == FSFIRST_SCAN_COUNT &&
+              total_entries == FSFIRST_SCAN_COUNT * FSFIRST_FILE_COUNT)
+        ? BENCH_STATUS_PASS
+        : BENCH_STATUS_FAIL;
+    bench_record_rate(ctx, BENCH_SUBSYS_FILESYSTEM,
+                      "Fsfirst/Fsnext dir enum (64 files)",
+                      ticks, scan_attempts, "scan", status, NULL);
     return 1;
 }
