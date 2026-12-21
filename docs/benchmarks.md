@@ -128,8 +128,11 @@ times two aspects of `Fseek`:
 - **Materialized `Fseek` + 1-byte `Fread` (`64 KiB`, `256 KiB`, `512 KiB`):**
   32 probes at each representative offset (`65,536`, `262,144`, and `524,287`).
   Each probe resets to offset `0` and reads 1 byte before seeking to the target
-  offset and reading 1 byte, forcing a full FAT cluster-chain walk from the
-  start of the file and verifying the byte read at each offset.
+  offset and reading 1 byte, verifying the byte read at each offset. On classic
+  FAT GEMDOS implementations that track only a single current-cluster cursor per
+  open file, resetting to offset `0` moves the cursor back to the start of the
+  file so each probe traverses the FAT chain again (filesystems or XFS drivers
+  that cache cluster mappings per file may still avoid a full walk).
 
 To avoid grinding slow floppy drives by accident, disk benchmarks default to
 `TOSTER.TMP` in the current working directory only when TOSter runs from a hard

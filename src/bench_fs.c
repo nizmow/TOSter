@@ -1112,10 +1112,13 @@ static unsigned char fseek_expected_byte(unsigned long offset)
 /*
  * Time `FSEEK_PROBES_PER_OFFSET` materialized seeks to `target_offset`.
  *
- * Each probe resets the file position to offset 0 and reads 1 byte (putting
- * the OS cluster cursor back at cluster 0), then seeks to `target_offset` and
- * reads 1 byte to force FAT cluster-chain traversal even on kernels like TOS
- * and EmuTOS that defer cluster walks out of Fseek() into Fread().
+ * Each probe resets the file position to offset 0 and reads 1 byte (moving a
+ * single-cursor FAT driver's current cluster back to the start of the file),
+ * then seeks to `target_offset` and reads 1 byte. Pairing Fseek() with a
+ * 1-byte Fread() ensures that kernels or XFS drivers which defer cluster
+ * resolution out of Fseek() into Fread() (unlike EmuTOS, which walks the FAT
+ * chain eagerly inside Fseek()) still include that work in the timed loop,
+ * while letting us verify the byte read at each offset.
  */
 static void run_fseek_offset_probe(short handle, long target_offset,
                                    unsigned char expected_zero,
@@ -1260,14 +1263,17 @@ int bench_fs_fseek(struct bench_ctx *ctx)
     /* Create and populate a 512 KiB file with a deterministic byte pattern. */
     handle = Fcreate(file_path, 0);
     if (handle < 0L) {
-        output_printf("Fseek in large files: setup Fcreate(%s) failed (%ld)",
-                      file_path, handle);
         if (Ddelete(scratch_dir) != 0L) {
             ++cleanup_failures;
         }
+        output_printf("Fseek in large files: setup Fcreate(%s) failed (%ld); "
+                      "cleanup failures: %lu",
+                      file_path, handle, cleanup_failures);
         bench_record_fail(ctx, BENCH_SUBSYS_FILESYSTEM,
                           "Fseek raw (0 <-> 512 KiB)",
-                          "Fcreate setup failed");
+                          cleanup_failures != 0UL
+                              ? "Fcreate setup + cleanup failed"
+                              : "Fcreate setup failed");
         for (i = 0; i < 3UL; ++i) {
             bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
                               probe_levels[i].label,
@@ -1285,20 +1291,24 @@ int bench_fs_fseek(struct bench_ctx *ctx)
         fs_io_buf[IO_LARGE_CHUNK_BYTES - 1] = fseek_block_end_byte(block);
         written = Fwrite((short)handle, IO_LARGE_CHUNK_BYTES, fs_io_buf);
         if (written != IO_LARGE_CHUNK_BYTES) {
-            (void)Fclose((short)handle);
-            output_printf("Fseek in large files: setup Fwrite failed at block "
-                          "%lu/%lu (wrote %ld/%ld bytes)",
-                          block, FSEEK_WRITE_CALLS,
-                          written, IO_LARGE_CHUNK_BYTES);
+            if (Fclose((short)handle) != 0L) {
+                ++cleanup_failures;
+            }
             if (Fdelete(file_path) != 0L) {
                 ++cleanup_failures;
             }
             if (Ddelete(scratch_dir) != 0L) {
                 ++cleanup_failures;
             }
+            output_printf("Fseek in large files: setup Fwrite failed at block "
+                          "%lu/%lu (wrote %ld/%ld bytes); cleanup failures: %lu",
+                          block, FSEEK_WRITE_CALLS,
+                          written, IO_LARGE_CHUNK_BYTES, cleanup_failures);
             bench_record_fail(ctx, BENCH_SUBSYS_FILESYSTEM,
                               "Fseek raw (0 <-> 512 KiB)",
-                              "Fwrite setup failed");
+                              cleanup_failures != 0UL
+                                  ? "Fwrite setup + cleanup failed"
+                                  : "Fwrite setup failed");
             for (i = 0; i < 3UL; ++i) {
                 bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
                                   probe_levels[i].label,
@@ -1310,17 +1320,20 @@ int bench_fs_fseek(struct bench_ctx *ctx)
 
     close_err = Fclose((short)handle);
     if (close_err != 0L) {
-        output_printf("Fseek in large files: setup Fclose failed (%ld)",
-                      close_err);
         if (Fdelete(file_path) != 0L) {
             ++cleanup_failures;
         }
         if (Ddelete(scratch_dir) != 0L) {
             ++cleanup_failures;
         }
+        output_printf("Fseek in large files: setup Fclose failed (%ld); "
+                      "cleanup failures: %lu",
+                      close_err, cleanup_failures);
         bench_record_fail(ctx, BENCH_SUBSYS_FILESYSTEM,
                           "Fseek raw (0 <-> 512 KiB)",
-                          "Fclose setup failed");
+                          cleanup_failures != 0UL
+                              ? "Fclose setup + cleanup failed"
+                              : "Fclose setup failed");
         for (i = 0; i < 3UL; ++i) {
             bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
                               probe_levels[i].label,
