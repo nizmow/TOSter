@@ -114,6 +114,13 @@ static const struct bench_case bench_registry[] = {
         "Fseek latency in large files",
         BENCH_FLAG_NEEDS_DISK,
         bench_fs_fseek
+    },
+    {
+        "fs.fsfirst",
+        BENCH_SUBSYS_FILESYSTEM,
+        "Fsfirst/Fsnext directory enumeration",
+        BENCH_FLAG_NEEDS_DISK,
+        bench_fs_fsfirst
     }
 };
 
