@@ -1498,7 +1498,7 @@ int bench_fs_fseek(struct bench_ctx *ctx)
 
 /*
  * Measure GEMDOS Fsfirst()/Fsnext() directory enumeration latency across a
- * populated 64-file subdirectory inside a fresh TOSTER.TMP directory.
+ * fresh TOSTER.TMP directory containing 64 files.
  *
  * How directory searching works in Atari TOS / GEMDOS:
  * - Unlike POSIX opendir()/readdir(), classic GEMDOS has no directory handle.
@@ -1523,9 +1523,6 @@ int bench_fs_fsfirst(struct bench_ctx *ctx)
     static _DTA search_dta;
     const char *scratch_dir = ctx->report->env.scratch_dir;
     char search_pattern[BENCH_PATH_MAX + 20U];
-    _DTA *saved_dta = NULL;
-    int dta_changed = 0;
-    int dir_created = 0;
     int setup_failed = 0;
     const char *setup_stage = NULL;
     long setup_error = 0;
@@ -1573,7 +1570,6 @@ int bench_fs_fsfirst(struct bench_ctx *ctx)
                           "Dcreate scratch dir failed");
         return 1;
     }
-    dir_created = 1;
 
     memset(fs_batch_created, 0, sizeof(fs_batch_created));
     for (i = 0; i < FSFIRST_FILE_COUNT; ++i) {
@@ -1585,8 +1581,8 @@ int bench_fs_fsfirst(struct bench_ctx *ctx)
 
     /*
      * Populate 64 empty 8.3 files (FCR000.DAT .. FCR063.DAT) before timing.
-     * Each file is closed immediately after creation so no handles remain open
-     * during enumeration or on error paths.
+     * Mark each file before closing it so cleanup still attempts to delete
+     * it if Fclose reports an error.
      */
     for (i = 0; i < FSFIRST_FILE_COUNT; ++i) {
         handle = Fcreate(fs_batch_paths[i], 0);
@@ -1614,10 +1610,9 @@ int bench_fs_fsfirst(struct bench_ctx *ctx)
          * Save the caller's DTA and switch to our private _DTA buffer before
          * issuing any Fsfirst()/Fsnext() calls.
          */
-        saved_dta = Fgetdta();
+        _DTA *saved_dta = Fgetdta();
         memset(&search_dta, 0, sizeof(search_dta));
         Fsetdta(&search_dta);
-        dta_changed = 1;
 
         /*
          * Time 32 warm full-directory scans in a single _hz_200 bracket.
@@ -1661,10 +1656,11 @@ int bench_fs_fsfirst(struct bench_ctx *ctx)
                 }
             }
 
+            /* Count every match, even if the scan ended with an error. */
+            total_entries += matches;
             if (scan_failed) {
                 break;
             }
-            total_entries += matches;
             if (matches != FSFIRST_FILE_COUNT) {
                 ++count_failures;
                 break;
@@ -1672,18 +1668,11 @@ int bench_fs_fsfirst(struct bench_ctx *ctx)
             ++scans_completed;
         }
         ticks = timing_elapsed_ticks(start, timing_read_hz_200());
-    }
-
-    /*
-     * Unconditional cleanup on every exit path: restore the original DTA if
-     * we changed it, delete only the files we created, and remove only the
-     * TOSTER.TMP directory we created.
-     */
-    if (dta_changed) {
+        /* Restore the caller's DTA even if a search failed mid-scan. */
         Fsetdta(saved_dta);
-        dta_changed = 0;
     }
 
+    /* Dcreate succeeded. Only remove files we created in this directory. */
     for (i = 0; i < FSFIRST_FILE_COUNT; ++i) {
         if (fs_batch_created[i] != 0U) {
             if (Fdelete(fs_batch_paths[i]) == 0L) {
@@ -1694,10 +1683,8 @@ int bench_fs_fsfirst(struct bench_ctx *ctx)
         }
     }
 
-    if (dir_created) {
-        if (Ddelete(scratch_dir) != 0L) {
-            ++cleanup_failures;
-        }
+    if (Ddelete(scratch_dir) != 0L) {
+        ++cleanup_failures;
     }
 
     if (setup_failed) {

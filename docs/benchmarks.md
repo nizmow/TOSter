@@ -144,11 +144,16 @@ buffer (`Fsetdta`), then times 32 full directory scans using `Fsfirst` with
 wildcard `FCR*.DAT` (attribute `0`, normal files) followed by `Fsnext` until
 `ENMFIL` (`-49`) in a single `_hz_200` bracket.
 
-Each scan must return all 64 files (in any order) and end cleanly with
-`ENMFIL`; `Fsfirst` returning `EFILNF` (`-33`, no match), unexpected GEMDOS
-errors, wrong entry counts, or cleanup errors mark the benchmark failed. On
-every exit path, TOSter restores the original DTA, deletes only the files it
-created, and removes `TOSTER.TMP`.
+Each scan must return exactly 64 matches and end with `ENMFIL`. The timed
+loop counts matches without comparing filenames. The log counts only
+successful scans as completed, but includes matches from a failed scan in
+the entry total. A wrong count or search error, including `EFILNF` (`-33`,
+no match) from `Fsfirst`, stops the scans and fails the benchmark.
+
+TOSter leaves an existing `TOSTER.TMP` untouched. After scanning, even on
+error, it restores the original DTA. If setup created the directory, TOSter
+attempts to delete each file it created and then the directory itself.
+Setup and cleanup errors also fail the benchmark.
 
 Because the 64 files are created immediately before scanning and the loop scans
 the same directory 32 times, measurements under NeoST/EmuTOS reflect

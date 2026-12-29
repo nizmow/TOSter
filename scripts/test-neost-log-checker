@@ -210,6 +210,13 @@ expect_rejected 'wrong Fseek 256 KiB probe count followed by expected count' "$t
 grep -v '^Fsfirst/Fsnext dir enum (64 files):' "$good" > "$tmpdir/missing-fsfirst.log"
 expect_rejected 'missing Fsfirst/Fsnext output' "$tmpdir/missing-fsfirst.log"
 
+grep -v 'completed scans:' "$good" > "$tmpdir/missing-fsfirst-detail.log"
+expect_rejected 'missing Fsfirst/Fsnext detail' "$tmpdir/missing-fsfirst-detail.log"
+
+awk '/completed scans:/ { sub(/FCR/, "OTHER") } { print }' \
+    "$good" > "$tmpdir/wrong-fsfirst-pattern.log"
+expect_rejected 'wrong Fsfirst/Fsnext wildcard' "$tmpdir/wrong-fsfirst-pattern.log"
+
 awk '/^Fsfirst\/Fsnext dir enum \(64 files\):/ { sub(/32 scan attempts/, "-32 scan attempts") } { print }' \
     "$good" > "$tmpdir/negative-fsfirst.log"
 expect_rejected 'negative Fsfirst/Fsnext scan count (-32)' "$tmpdir/negative-fsfirst.log"
