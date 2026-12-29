@@ -23,7 +23,7 @@ API references, source notes, and compatibility caveats are collected in
 | ☑ | GEMDOS filesystem | `Fread`, `Fwrite` | Sequential and random I/O |
 | ☑ | GEMDOS filesystem | `Fseek` | Seeking within large files |
 | ☑ | GEMDOS filesystem | `Fsfirst`, `Fsnext` | Directory enumeration |
-| ☐ | GEMDOS filesystem | `Dcreate`, `Ddelete` | Directory operations |
+| ☑ | GEMDOS filesystem | `Dcreate`, `Ddelete` | Directory operations |
 | ☐ | GEMDOS process | `Pexec` | Process loading and execution |
 | ☐ | GEMDOS syscall | `Sversion` | Version query overhead |
 | ☐ | BIOS | `Rwabs` | Sector throughput |

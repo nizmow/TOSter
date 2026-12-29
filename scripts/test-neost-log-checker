@@ -44,9 +44,15 @@ Fseek + 1B read (256 KiB): 20 ticks (100 ms), 32 probe attempts, about 3125 us/p
 Fseek + 1B read (512 KiB): 40 ticks (200 ms), 32 probe attempts, about 6250 us/probe
 Fsfirst/Fsnext dir enum (64 files): 10 ticks (50 ms), 32 scan attempts, about 1562 us/scan
   pattern: C:\TOSTER.TMP\FCR*.DAT; files: 64; completed scans: 32/32; total entries: 2048; search failures: 0 (last err 0); count failures: 0; cleanup failures: 0
+Dcreate/Ddelete dirs (cycle): 10 ticks (50 ms), 64 cycle attempts, about 781 us/cycle
+  completed cycles: 64/64; verified absent: 1/1; create failures: 0; delete failures: 0 (last err 0); verify failures: 0 (Fsfirst 0, attr 0x00); cleanup failures: 0 (child 0, scratch 0)
+Dcreate dirs (batch): 10 ticks (50 ms), 64 dir attempts, about 781 us/dir
+  created dirs: 64/64; verified present: 64/64; create failures: 0 (last err 0); verify failures: 0 (Fsfirst 0, attr 0x00); cleanup failures: 0 (child 0, scratch 0)
+Ddelete dirs (batch): 10 ticks (50 ms), 64 dir attempts, about 781 us/dir
+  deleted dirs: 64/64; verified absent: 64/64; delete failures: 0 (last err 0); verify failures: 0 (Fsfirst 0, attr 0x00); cleanup failures: 0 (child 0, scratch 0)
 Heap restored to starting largest block: yes
 TOSter Benchmark Report
-Run:    12/12 cases | 31 passed, 0 skipped, 0 failed
+Run:    13/13 cases | 34 passed, 0 skipped, 0 failed
 Returning to desktop.
 LOG
 
@@ -93,6 +99,14 @@ for failure in \
     'Fcreate/Fdelete small files: setup Dcreate(C:\TOSTER.TMP) failed (-36); refusing to use existing or unwritable directory' \
     'Fcreate small files (batch): skipped after cycle failure' \
     'Fdelete small files (batch): skipped after batch create failure' \
+    'Dcreate/Ddelete dirs: skipped (no scratch dir)' \
+    'Dcreate/Ddelete dirs: setup Dcreate(C:\TOSTER.TMP) failed (-36); refusing to use existing or unwritable directory' \
+    'Dcreate/Ddelete dirs: setup path formatting failed; scratch cleanup failures: 0 (last err 0)' \
+    'Dcreate dirs (batch): skipped after cycle failure' \
+    'Ddelete dirs (batch): skipped after batch create failure' \
+    'cycle verify failed for C:\TOSTER.TMP\TOSTERCY: Fsfirst 0, attr 0x00' \
+    '  child directory cleanup failures: 1 (last Ddelete err -36)' \
+    '  scratch directory cleanup Ddelete(C:\TOSTER.TMP) failed: 1 (last err -36)' \
     'Fread seq 512 B (64 KiB): skipped after small write failure' \
     'Fwrite seq 16 KiB (256 KiB): skipped after small I/O failure; cleanup failures: 0' \
     'Fread seq 16 KiB (256 KiB): skipped after large write failure; cleanup failures: 0' \
@@ -131,9 +145,9 @@ awk '/^Run:/ { sub(/0 failed/, "1 failed") } { print }' \
     "$good" > "$tmpdir/failed-report-summary.log"
 expect_rejected 'report summary with failed row' "$tmpdir/failed-report-summary.log"
 
-awk '/^Run:/ { sub(/31 passed/, "30 passed") } { print }' \
+awk '/^Run:/ { sub(/34 passed/, "33 passed") } { print }' \
     "$good" > "$tmpdir/short-report-summary.log"
-expect_rejected 'short report summary (30 passed instead of 31)' "$tmpdir/short-report-summary.log"
+expect_rejected 'short report summary (33 passed instead of 34)' "$tmpdir/short-report-summary.log"
 
 grep -v '^Fopen/Fclose read-only pairs:' "$good" > "$tmpdir/missing-fopen.log"
 expect_rejected 'missing Fopen/Fclose output' "$tmpdir/missing-fopen.log"
@@ -233,4 +247,70 @@ awk '/total entries: 2048;/ { sub(/2048/, "2047") } { print }' \
     "$good" > "$tmpdir/wrong-fsfirst-entries.log"
 expect_rejected 'contradictory Fsfirst/Fsnext total entries (2047)' "$tmpdir/wrong-fsfirst-entries.log"
 
-printf 'Benchmark log validator accepts CRLF logs and rejects setup/query/early-stop, zero-block, wrong-count, report-failure, short-report, and missing-output cases.\n'
+grep -v '^Dcreate/Ddelete dirs (cycle):' "$good" > "$tmpdir/missing-dcreate-cycle.log"
+expect_rejected 'missing Dcreate/Ddelete cycle timing' "$tmpdir/missing-dcreate-cycle.log"
+
+grep -v '^Dcreate dirs (batch):' "$good" > "$tmpdir/missing-dcreate-batch.log"
+expect_rejected 'missing Dcreate batch timing' "$tmpdir/missing-dcreate-batch.log"
+
+grep -v '^Ddelete dirs (batch):' "$good" > "$tmpdir/missing-ddelete-batch.log"
+expect_rejected 'missing Ddelete batch timing' "$tmpdir/missing-ddelete-batch.log"
+
+grep -v '^  completed cycles:' "$good" > "$tmpdir/missing-dcreate-cycle-detail.log"
+expect_rejected 'missing Dcreate/Ddelete cycle detail' "$tmpdir/missing-dcreate-cycle-detail.log"
+
+grep -v '^  created dirs:' "$good" > "$tmpdir/missing-dcreate-detail.log"
+expect_rejected 'missing Dcreate batch detail' "$tmpdir/missing-dcreate-detail.log"
+
+grep -v '^  deleted dirs:' "$good" > "$tmpdir/missing-ddelete-detail.log"
+expect_rejected 'missing Ddelete batch detail' "$tmpdir/missing-ddelete-detail.log"
+
+awk '/^Dcreate\/Ddelete dirs \(cycle\):/ { sub(/64 cycle attempts/, "-64 cycle attempts") } { print }' \
+    "$good" > "$tmpdir/negative-dcreate-cycle.log"
+expect_rejected 'negative Dcreate/Ddelete cycle attempt count (-64)' "$tmpdir/negative-dcreate-cycle.log"
+
+awk '/^Dcreate dirs \(batch\):/ { sub(/64 dir attempts/, "-64 dir attempts") } { print }' \
+    "$good" > "$tmpdir/negative-dcreate-batch.log"
+expect_rejected 'negative Dcreate batch attempt count (-64)' "$tmpdir/negative-dcreate-batch.log"
+
+awk '/^Ddelete dirs \(batch\):/ { sub(/64 dir attempts/, "-64 dir attempts") } { print }' \
+    "$good" > "$tmpdir/negative-ddelete-batch.log"
+expect_rejected 'negative Ddelete batch attempt count (-64)' "$tmpdir/negative-ddelete-batch.log"
+
+awk '/^Dcreate dirs \(batch\):/ { sub(/64 dir attempts/, "1 dir attempts, 64 dir attempts") } { print }' \
+    "$good" > "$tmpdir/spoofed-dcreate-batch.log"
+expect_rejected 'wrong Dcreate batch count followed by expected count' "$tmpdir/spoofed-dcreate-batch.log"
+
+awk '/^Ddelete dirs \(batch\):/ { sub(/64 dir attempts/, "164 dir attempts") } { print }' \
+    "$good" > "$tmpdir/oversized-ddelete-batch.log"
+expect_rejected 'oversized Ddelete batch attempt count (164)' "$tmpdir/oversized-ddelete-batch.log"
+
+awk '/^  completed cycles:/ { sub(/verified absent: 1\/1/, "verified absent: 0\/1") } { print }' \
+    "$good" > "$tmpdir/wrong-dcreate-cycle-verify.log"
+expect_rejected 'wrong Dcreate/Ddelete cycle verification total (0/1)' "$tmpdir/wrong-dcreate-cycle-verify.log"
+
+awk '/^  created dirs:/ { sub(/verified present: 64\/64/, "verified present: 63\/64") } { print }' \
+    "$good" > "$tmpdir/wrong-dcreate-verify.log"
+expect_rejected 'wrong Dcreate batch verification total (63/64)' "$tmpdir/wrong-dcreate-verify.log"
+
+awk '/^  deleted dirs:/ { sub(/verified absent: 64\/64/, "verified absent: 63\/64") } { print }' \
+    "$good" > "$tmpdir/wrong-ddelete-verify.log"
+expect_rejected 'wrong Ddelete batch verification total (63/64)' "$tmpdir/wrong-ddelete-verify.log"
+
+awk '/^  created dirs:/ { sub(/create failures: 0/, "create failures: 1") } { print }' \
+    "$good" > "$tmpdir/failed-dcreate-batch.log"
+expect_rejected 'nonzero Dcreate batch failure count' "$tmpdir/failed-dcreate-batch.log"
+
+awk '/^  deleted dirs:/ { sub(/cleanup failures: 0/, "cleanup failures: 1") } { print }' \
+    "$good" > "$tmpdir/cleanup-ddelete-batch.log"
+expect_rejected 'nonzero Ddelete cleanup failure count' "$tmpdir/cleanup-ddelete-batch.log"
+
+cp "$good" "$tmpdir/duplicate-dcreate-timing.log"
+printf '%s\n' 'Dcreate/Ddelete dirs (cycle): 1 ticks (5 ms), 1 cycle attempts, about 5000 us/cycle' >> "$tmpdir/duplicate-dcreate-timing.log"
+expect_rejected 'contradictory duplicate Dcreate/Ddelete timing line' "$tmpdir/duplicate-dcreate-timing.log"
+
+cp "$good" "$tmpdir/duplicate-dcreate-detail.log"
+printf '%s\n' '  created dirs: 63/64; verified present: 63/64; create failures: 1 (last err -36); verify failures: 0 (Fsfirst 0, attr 0x00); cleanup failures: 0 (child 0, scratch 0)' >> "$tmpdir/duplicate-dcreate-detail.log"
+expect_rejected 'contradictory duplicate Dcreate detail line' "$tmpdir/duplicate-dcreate-detail.log"
+
+printf 'Benchmark log validator accepts CRLF logs and rejects setup/query/early-stop, zero-block, wrong-count, verification, duplicate-line, report-failure, short-report, and missing-output cases.\n'

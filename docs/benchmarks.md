@@ -160,6 +160,37 @@ the same directory 32 times, measurements under NeoST/EmuTOS reflect
 warm-cache directory traversal. Real Atari TOS and FreeMiNT/XFS drivers can
 differ in wildcard matching rules and directory-sector caching.
 
+### `fs.dcreate` — Directory operations (`Dcreate` / `Ddelete`)
+
+TOSter creates a fresh `TOSTER.TMP` folder and measures three `Dcreate` /
+`Ddelete` workloads using 8.3 directory names prefixed with `TOSTER`:
+
+- **Immediate cycle (`TOSTERCY`):** 64 consecutive `Dcreate` / `Ddelete` pairs
+  on the same name in the otherwise empty parent. Reusing one entry isolates
+  steady-state directory allocation and removal from directory growth.
+- **Batch create (`TOSTER00`–`TOSTER3F`):** creates 64 sibling directories in
+  one timed pass. Their 32-byte FAT directory entries force the parent to span
+  multiple 512-byte sectors without hitting the fixed-size FAT12/FAT16 root
+  directory.
+- **Batch delete:** deletes those 64 empty directories in a second timed pass.
+  All 64 must have been verified present after creation before this phase runs.
+
+Paths are formatted before timing. Each timer bracket includes only the GEMDOS
+calls, return checks, ownership bookkeeping, and loop counters; validation and
+cleanup are untimed. Exact-path `Fsfirst` checks use a private `_DTA` (saved
+with `Fgetdta`, installed with `Fsetdta`, and restored before returning):
+presence requires a zero return with the directory attribute (`0x10`), and
+absence requires `EFILNF` (`-33`) while the parent directory still exists.
+Validation lookups warm the directory cache before the deletion phase.
+
+Cleanup removes only directories that this benchmark created. Setup, operation,
+verification, and cleanup failures fail the affected result rows and are logged
+with counts and signed GEMDOS error codes. TOSter leaves an existing
+`TOSTER.TMP` untouched.
+
+Directory benchmarks are intended for hard disks; running them on floppy media
+is not recommended.
+
 To avoid grinding slow floppy drives by accident, disk benchmarks default to
 `TOSTER.TMP` in the current working directory only when TOSter runs from a hard
 disk (`C:` or higher). On floppy drives (`A:` or `B:`), disk cases are skipped
