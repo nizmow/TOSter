@@ -134,7 +134,7 @@ def main() -> int:
     parser.add_argument("--st-image", type=Path, default=None)
     parser.add_argument("--skip-floppy", action="store_true")
     parser.add_argument("--rom", default=None)
-    parser.add_argument("--max-frames", type=int, default=12000)
+    parser.add_argument("--max-frames", type=int, default=16000)
     args = parser.parse_args()
 
     build_dir = args.build_dir.resolve()

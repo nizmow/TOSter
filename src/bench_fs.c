@@ -93,7 +93,30 @@
 #define FSFIRST_FILE_COUNT 64UL
 #define FSFIRST_SCAN_COUNT 32UL
 #define FSFIRST_PATTERN "FCR*.DAT"
+
+/*
+ * Workload parameters for Dcreate/Ddelete directory operations:
+ * - 64 immediate create/delete pairs reuse one directory slot in a fresh
+ *   TOSTER.TMP parent, measuring steady-state directory allocation/removal.
+ * - 64 sibling directories force the parent to span several 512-byte sectors
+ *   (64 * 32-byte FAT entries = 2,048 bytes plus "." and ".."), while avoiding
+ *   the fixed-size FAT12/FAT16 root directory.
+ * - Directory names keep the TOSTER prefix within TOS 8.3 limits: TOSTERCY is
+ *   exactly 8 characters, and TOSTER00..TOSTER3F use a two-digit hex suffix.
+ */
+#define DCREATE_CYCLE_COUNT 64UL
+#define DCREATE_BATCH_COUNT 64UL
+#define DCREATE_CYCLE_DIRNAME "TOSTERCY"
+
+/*
+ * GEMDOS Fsfirst() uses attr = 0x10 (FA_DIR) to find directories, returns
+ * EFILNF (-33) when an exact path does not match, and reports a directory
+ * match in the _DTA attribute byte. ENMFIL (-49) is only the Fsnext() end
+ * marker, not an exact-path miss.
+ */
+#define GEMDOS_EFILNF (-33L)
 #define GEMDOS_ENMFIL (-49L)
+#define GEMDOS_FA_DIR 0x10U
 
 /*
  * Shared 16 KiB static I/O buffer reused across fs.io and fs.fseek so adding
@@ -111,6 +134,8 @@ static unsigned char fs_batch_created[FCREATE_BATCH_COUNT];
 static char fs_batch_paths[FCREATE_BATCH_COUNT][BENCH_PATH_MAX + 20U];
 _Static_assert(FSFIRST_FILE_COUNT <= FCREATE_BATCH_COUNT,
                "fs_batch_* buffers must hold FSFIRST_FILE_COUNT entries");
+_Static_assert(DCREATE_BATCH_COUNT <= FCREATE_BATCH_COUNT,
+               "fs_batch_* buffers must hold DCREATE_BATCH_COUNT entries");
 
 /*
  * Measure GEMDOS Fopen/Fclose overhead on an existing 1024-byte file.
@@ -1718,5 +1743,578 @@ int bench_fs_fsfirst(struct bench_ctx *ctx)
     bench_record_rate(ctx, BENCH_SUBSYS_FILESYSTEM,
                       "Fsfirst/Fsnext dir enum (64 files)",
                       ticks, scan_attempts, "scan", status, NULL);
+    return 1;
+}
+
+/*
+ * Format one 8.3 TOS directory name inside scratch_dir, for example
+ * "C:\TOSTER.TMP\TOSTER00". The two-digit hex suffix keeps all 64 names
+ * within the 8-character TOS filename base (TOSTER00..TOSTER3F).
+ */
+static int format_batch_dir_path(char *out, size_t out_size,
+                                 const char *scratch_dir,
+                                 unsigned long index)
+{
+    int written = snprintf(out, out_size, "%s\\TOSTER%02lX",
+                           scratch_dir, index);
+
+    return written >= 0 && (size_t)written < out_size;
+}
+
+/*
+ * Check one exact path with Fsfirst() while borrowing the process DTA only
+ * for the duration of the call. A validation lookup must not disturb the
+ * caller's DTA, so save Fgetdta(), install our private _DTA with Fsetdta(),
+ * and always restore the saved pointer before returning.
+ *
+ * Presence requires a successful Fsfirst() (0) whose returned attributes
+ * include the directory bit (0x10). Absence requires exactly EFILNF (-33),
+ * which means the path did not match. ENMFIL (-49) is only the Fsnext()
+ * end-of-search code and is not an exact-path miss.
+ */
+static int fs_check_directory_path(const char *path, int expect_present,
+                                   long *observed_error,
+                                   unsigned char *observed_attr)
+{
+    static _DTA verify_dta;
+    _DTA *saved_dta = Fgetdta();
+    long err;
+    unsigned char attr;
+    int ok;
+
+    memset(&verify_dta, 0, sizeof(verify_dta));
+    Fsetdta(&verify_dta);
+    err = Fsfirst(path, (short)GEMDOS_FA_DIR);
+    attr = (unsigned char)verify_dta.dta_attribute;
+    Fsetdta(saved_dta);
+
+    if (observed_error != NULL) {
+        *observed_error = err;
+    }
+    if (observed_attr != NULL) {
+        *observed_attr = attr;
+    }
+    if (expect_present) {
+        ok = (err == 0L && (attr & GEMDOS_FA_DIR) != 0U);
+    } else {
+        ok = (err == GEMDOS_EFILNF);
+    }
+    return ok;
+}
+
+/* Counts for untimed directory presence/absence validation passes. */
+struct fs_dir_verify_stats {
+    unsigned long checks;
+    unsigned long passed;
+    unsigned long failures;
+    const char *first_failure_path;
+    long first_failure_error;
+    unsigned char first_failure_attr;
+    long last_error;
+    unsigned char last_attr;
+    int have_failure;
+};
+
+static void fs_verify_record(struct fs_dir_verify_stats *st,
+                             const char *path, long err, unsigned char attr,
+                             int ok)
+{
+    ++st->checks;
+    if (ok) {
+        ++st->passed;
+        return;
+    }
+    ++st->failures;
+    st->last_error = err;
+    st->last_attr = attr;
+    if (!st->have_failure) {
+        st->have_failure = 1;
+        st->first_failure_path = path;
+        st->first_failure_error = err;
+        st->first_failure_attr = attr;
+    }
+}
+
+/*
+ * Verify one directory path after confirming the scratch parent still exists.
+ * If the parent vanished, every child absence check would misleadingly return
+ * EFILNF, so treat the whole check as failed instead of trusting that result.
+ */
+static void fs_verify_single_dir(struct fs_dir_verify_stats *st,
+                                 const char *scratch_dir, const char *path,
+                                 int expect_present)
+{
+    long err;
+    unsigned char attr;
+    int ok;
+
+    memset(st, 0, sizeof(*st));
+    if (!fs_check_directory_path(scratch_dir, 1, &err, &attr)) {
+        st->checks = 1UL;
+        st->failures = 1UL;
+        st->first_failure_path = scratch_dir;
+        st->first_failure_error = err;
+        st->first_failure_attr = attr;
+        st->last_error = err;
+        st->last_attr = attr;
+        st->have_failure = 1;
+        return;
+    }
+    ok = fs_check_directory_path(path, expect_present, &err, &attr);
+    fs_verify_record(st, path, err, attr, ok);
+}
+
+static void fs_verify_batch_dirs(struct fs_dir_verify_stats *st,
+                                 const char *scratch_dir,
+                                 char paths[][BENCH_PATH_MAX + 20U],
+                                 unsigned long count, int expect_present)
+{
+    long err;
+    unsigned char attr;
+    unsigned long i;
+
+    memset(st, 0, sizeof(*st));
+    if (!fs_check_directory_path(scratch_dir, 1, &err, &attr)) {
+        st->checks = count;
+        st->failures = count;
+        st->first_failure_path = scratch_dir;
+        st->first_failure_error = err;
+        st->first_failure_attr = attr;
+        st->last_error = err;
+        st->last_attr = attr;
+        st->have_failure = 1;
+        return;
+    }
+    for (i = 0; i < count; ++i) {
+        int ok = fs_check_directory_path(paths[i], expect_present, &err,
+                                         &attr);
+        fs_verify_record(st, paths[i], err, attr, ok);
+    }
+}
+
+enum dcreate_phase {
+    DCREATE_PHASE_CYCLE = 0,
+    DCREATE_PHASE_CREATE,
+    DCREATE_PHASE_DELETE
+};
+
+static void fs_report_cleanup_errors(unsigned long child_failures,
+                                     long child_error,
+                                     unsigned long scratch_failures,
+                                     long scratch_error,
+                                     const char *scratch_dir)
+{
+    if (child_failures != 0UL) {
+        output_printf("  child directory cleanup failures: %lu "
+                      "(last Ddelete err %ld)",
+                      child_failures, child_error);
+    }
+    if (scratch_failures != 0UL) {
+        output_printf("  scratch directory cleanup Ddelete(%s) failed: %lu "
+                      "(last err %ld)",
+                      scratch_dir, scratch_failures, scratch_error);
+    }
+}
+
+/*
+ * Measure GEMDOS Dcreate()/Ddelete() directory operation latency inside a
+ * fresh TOSTER.TMP parent directory.
+ *
+ * Three complements mirror fs.fcreate:
+ * 1. Immediate cycle: Dcreate then Ddelete the same name 64 times, exercising
+ *    directory entry allocation and release on a hot path.
+ * 2. Batch create: create 64 sibling directories (TOSTER00..TOSTER3F) in one
+ *    timed bracket, forcing the parent directory to span multiple sectors.
+ * 3. Batch delete: delete those 64 empty directories in a second timed bracket
+ *    after validating that all of them exist.
+ *
+ * Timed windows contain only GEMDOS calls, return checks, ownership flags, and
+ * loop counters. Path formatting and untimed presence/absence validation stay
+ * outside the clock brackets.
+ */
+int bench_fs_dcreate(struct bench_ctx *ctx)
+{
+    const char *scratch_dir = ctx->report->env.scratch_dir;
+    char cycle_path[BENCH_PATH_MAX + 20U];
+    long dir_err;
+    long create_err;
+    long delete_err;
+    int written;
+    int path_setup_failed = 0;
+    int cycle_exists = 0;
+    int cycle_ok;
+    int batch_create_ok = 0;
+    int batch_delete_ran = 0;
+    int batch_delete_ok = 0;
+    unsigned long i;
+    uint32_t start;
+    uint32_t cycle_ticks = 0;
+    uint32_t create_ticks = 0;
+    uint32_t delete_ticks = 0;
+    unsigned long cycle_attempts = 0;
+    unsigned long cycle_completed = 0;
+    unsigned long cycle_create_failures = 0;
+    unsigned long cycle_delete_failures = 0;
+    long cycle_last_error = 0;
+    unsigned long batch_create_attempts = 0;
+    unsigned long batch_created_count = 0;
+    unsigned long batch_create_failures = 0;
+    long batch_create_last_error = 0;
+    unsigned long batch_delete_attempts = 0;
+    unsigned long batch_deleted_count = 0;
+    unsigned long batch_delete_failures = 0;
+    long batch_delete_last_error = 0;
+    unsigned long cycle_cleanup_failures = 0;
+    unsigned long batch_cleanup_failures = 0;
+    unsigned long dir_cleanup_failures = 0;
+    long cycle_cleanup_last_error = 0;
+    long batch_cleanup_last_error = 0;
+    long dir_cleanup_last_error = 0;
+    unsigned long cycle_child_cleanup;
+    unsigned long cycle_scratch_cleanup = 0;
+    unsigned long cycle_cleanup_total;
+    unsigned long create_child_cleanup = 0;
+    unsigned long create_scratch_cleanup = 0;
+    unsigned long create_cleanup_total;
+    unsigned long delete_cleanup_total;
+    unsigned long setup_cleanup_failures = 0;
+    long setup_cleanup_error = 0;
+    int cycle_final_ok;
+    int create_final_ok;
+    int delete_final_ok;
+    enum dcreate_phase last_phase = DCREATE_PHASE_CYCLE;
+    struct fs_dir_verify_stats cycle_verify = { 0 };
+    struct fs_dir_verify_stats batch_create_verify = { 0 };
+    struct fs_dir_verify_stats batch_delete_verify = { 0 };
+    enum bench_status cycle_status;
+    enum bench_status create_status;
+    enum bench_status delete_status;
+
+    output_puts("Running Dcreate/Ddelete directory benchmarks...");
+
+    if (scratch_dir == NULL || scratch_dir[0] == '\0') {
+        output_puts("Dcreate/Ddelete dirs: skipped (no scratch dir)");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Dcreate/Ddelete dirs (cycle)",
+                          "no scratch directory");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Dcreate dirs (batch)",
+                          "no scratch directory");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Ddelete dirs (batch)",
+                          "no scratch directory");
+        return 1;
+    }
+
+    /*
+     * Require a brand-new scratch directory so we never overwrite or remove
+     * pre-existing entries inside an existing TOSTER.TMP directory.
+     */
+    dir_err = Dcreate(scratch_dir);
+    if (dir_err != 0L) {
+        output_printf("Dcreate/Ddelete dirs: setup Dcreate(%s) failed (%ld); "
+                      "refusing to use existing or unwritable directory",
+                      scratch_dir, dir_err);
+        bench_record_fail(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Dcreate/Ddelete dirs (cycle)",
+                          "Dcreate scratch dir failed");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Dcreate dirs (batch)",
+                          "setup Dcreate failed");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Ddelete dirs (batch)",
+                          "setup Dcreate failed");
+        return 1;
+    }
+
+    memset(fs_batch_created, 0, sizeof(fs_batch_created));
+
+    /*
+     * Prepare all directory paths before starting any timer so path formatting
+     * never contributes to measured GEMDOS latency.
+     */
+    written = snprintf(cycle_path, sizeof(cycle_path), "%s\\%s",
+                       scratch_dir, DCREATE_CYCLE_DIRNAME);
+    if (written < 0 || (size_t)written >= sizeof(cycle_path)) {
+        path_setup_failed = 1;
+    }
+    for (i = 0; i < DCREATE_BATCH_COUNT && !path_setup_failed; ++i) {
+        if (!format_batch_dir_path(fs_batch_paths[i],
+                                   sizeof(fs_batch_paths[i]),
+                                   scratch_dir, i)) {
+            path_setup_failed = 1;
+        }
+    }
+    if (path_setup_failed) {
+        setup_cleanup_error = Ddelete(scratch_dir);
+        if (setup_cleanup_error != 0L) {
+            ++setup_cleanup_failures;
+        }
+        output_printf("Dcreate/Ddelete dirs: setup path formatting failed; "
+                      "scratch cleanup failures: %lu (last err %ld)",
+                      setup_cleanup_failures, setup_cleanup_error);
+        bench_record_fail(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Dcreate/Ddelete dirs (cycle)",
+                          "setup path failed");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Dcreate dirs (batch)",
+                          "setup path failed");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Ddelete dirs (batch)",
+                          "setup path failed");
+        return 1;
+    }
+
+    /* Phase 1: Immediate Dcreate/Ddelete cycle on one directory name. */
+    start = timing_read_hz_200();
+    for (i = 0; i < DCREATE_CYCLE_COUNT; ++i) {
+        ++cycle_attempts;
+        create_err = Dcreate(cycle_path);
+        if (create_err != 0L) {
+            ++cycle_create_failures;
+            cycle_last_error = create_err;
+            break;
+        }
+        cycle_exists = 1;
+
+        delete_err = Ddelete(cycle_path);
+        if (delete_err != 0L) {
+            ++cycle_delete_failures;
+            cycle_last_error = delete_err;
+            break;
+        }
+        cycle_exists = 0;
+        ++cycle_completed;
+    }
+    cycle_ticks = timing_elapsed_ticks(start, timing_read_hz_200());
+
+    fs_verify_single_dir(&cycle_verify, scratch_dir, cycle_path, 0);
+    cycle_ok = (cycle_create_failures == 0UL &&
+                cycle_delete_failures == 0UL &&
+                cycle_completed == DCREATE_CYCLE_COUNT &&
+                cycle_verify.passed == 1UL &&
+                cycle_verify.failures == 0UL);
+
+    /* Phase 2: Batch create 64 sibling directories if the cycle passed. */
+    if (cycle_ok) {
+        last_phase = DCREATE_PHASE_CREATE;
+        start = timing_read_hz_200();
+        for (i = 0; i < DCREATE_BATCH_COUNT; ++i) {
+            ++batch_create_attempts;
+            create_err = Dcreate(fs_batch_paths[i]);
+            if (create_err != 0L) {
+                ++batch_create_failures;
+                batch_create_last_error = create_err;
+                break;
+            }
+            fs_batch_created[i] = 1U;
+            ++batch_created_count;
+        }
+        create_ticks = timing_elapsed_ticks(start, timing_read_hz_200());
+
+        fs_verify_batch_dirs(&batch_create_verify, scratch_dir,
+                             fs_batch_paths, DCREATE_BATCH_COUNT, 1);
+        batch_create_ok = (batch_create_failures == 0UL &&
+                           batch_created_count == DCREATE_BATCH_COUNT &&
+                           batch_create_verify.passed ==
+                               DCREATE_BATCH_COUNT &&
+                           batch_create_verify.failures == 0UL);
+    }
+
+    /* Phase 3: Batch delete all 64 directories if batch creation passed. */
+    if (batch_create_ok) {
+        batch_delete_ran = 1;
+        last_phase = DCREATE_PHASE_DELETE;
+        start = timing_read_hz_200();
+        for (i = 0; i < DCREATE_BATCH_COUNT; ++i) {
+            ++batch_delete_attempts;
+            delete_err = Ddelete(fs_batch_paths[i]);
+            if (delete_err != 0L) {
+                ++batch_delete_failures;
+                batch_delete_last_error = delete_err;
+                break;
+            }
+            fs_batch_created[i] = 0U;
+            ++batch_deleted_count;
+        }
+        delete_ticks = timing_elapsed_ticks(start, timing_read_hz_200());
+
+        fs_verify_batch_dirs(&batch_delete_verify, scratch_dir,
+                             fs_batch_paths, DCREATE_BATCH_COUNT, 0);
+        batch_delete_ok = (batch_delete_failures == 0UL &&
+                           batch_deleted_count == DCREATE_BATCH_COUNT &&
+                           batch_delete_verify.passed == DCREATE_BATCH_COUNT &&
+                           batch_delete_verify.failures == 0UL);
+    }
+
+    /*
+     * Remove only directories this case created. Cleanup continues after an
+     * error so one stuck child cannot stop the rest from being released.
+     */
+    if (cycle_exists) {
+        delete_err = Ddelete(cycle_path);
+        if (delete_err == 0L) {
+            cycle_exists = 0;
+        } else {
+            ++cycle_cleanup_failures;
+            cycle_cleanup_last_error = delete_err;
+        }
+    }
+    for (i = 0; i < DCREATE_BATCH_COUNT; ++i) {
+        if (fs_batch_created[i] != 0U) {
+            delete_err = Ddelete(fs_batch_paths[i]);
+            if (delete_err == 0L) {
+                fs_batch_created[i] = 0U;
+            } else {
+                ++batch_cleanup_failures;
+                batch_cleanup_last_error = delete_err;
+            }
+        }
+    }
+    delete_err = Ddelete(scratch_dir);
+    if (delete_err != 0L) {
+        ++dir_cleanup_failures;
+        dir_cleanup_last_error = delete_err;
+    }
+
+    /*
+     * Charge cleanup failures once to the last phase that actually ran, so
+     * each cleanup error fails one result row instead of counting against
+     * every phase.
+     */
+    cycle_child_cleanup = cycle_cleanup_failures;
+    if (last_phase == DCREATE_PHASE_CYCLE) {
+        cycle_child_cleanup += batch_cleanup_failures;
+        cycle_scratch_cleanup = dir_cleanup_failures;
+    }
+    cycle_cleanup_total = cycle_child_cleanup + cycle_scratch_cleanup;
+
+    if (last_phase == DCREATE_PHASE_CREATE) {
+        create_child_cleanup = batch_cleanup_failures;
+        create_scratch_cleanup = dir_cleanup_failures;
+    }
+    create_cleanup_total = create_child_cleanup + create_scratch_cleanup;
+    delete_cleanup_total = batch_cleanup_failures + dir_cleanup_failures;
+
+    cycle_final_ok = (cycle_ok && cycle_cleanup_total == 0UL);
+    create_final_ok = (batch_create_ok && create_cleanup_total == 0UL);
+    delete_final_ok = (batch_delete_ok && delete_cleanup_total == 0UL);
+
+    timing_report_rate("Dcreate/Ddelete dirs (cycle)",
+                       cycle_ticks, cycle_attempts,
+                       "cycle attempts", "cycle");
+    output_printf("  completed cycles: %lu/%lu; verified absent: %lu/%lu; "
+                  "create failures: %lu; delete failures: %lu (last err %ld); "
+                  "verify failures: %lu (Fsfirst %ld, attr 0x%02x); "
+                  "cleanup failures: %lu (child %lu, scratch %lu)",
+                  cycle_completed, DCREATE_CYCLE_COUNT,
+                  cycle_verify.passed, cycle_verify.checks,
+                  cycle_create_failures, cycle_delete_failures,
+                  cycle_last_error, cycle_verify.failures,
+                  cycle_verify.last_error,
+                  (unsigned int)cycle_verify.last_attr,
+                  cycle_cleanup_total, cycle_child_cleanup,
+                  cycle_scratch_cleanup);
+    if (cycle_verify.have_failure) {
+        output_printf("  cycle verify failed for %s: Fsfirst %ld, attr 0x%02x",
+                      cycle_verify.first_failure_path,
+                      cycle_verify.first_failure_error,
+                      (unsigned int)cycle_verify.first_failure_attr);
+    }
+    fs_report_cleanup_errors(
+        cycle_child_cleanup,
+        cycle_cleanup_failures != 0UL ? cycle_cleanup_last_error
+                                      : batch_cleanup_last_error,
+        cycle_scratch_cleanup, dir_cleanup_last_error, scratch_dir);
+
+    cycle_status = cycle_final_ok ? BENCH_STATUS_PASS : BENCH_STATUS_FAIL;
+    bench_record_rate(ctx, BENCH_SUBSYS_FILESYSTEM,
+                      "Dcreate/Ddelete dirs (cycle)",
+                      cycle_ticks, cycle_attempts, "cycle",
+                      cycle_status, NULL);
+
+    if (!cycle_ok) {
+        output_puts("Dcreate dirs (batch): skipped after cycle failure");
+        output_puts("Ddelete dirs (batch): skipped after cycle failure");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Dcreate dirs (batch)",
+                          "skipped after cycle failure");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Ddelete dirs (batch)",
+                          "skipped after cycle failure");
+        return 1;
+    }
+
+    timing_report_rate("Dcreate dirs (batch)",
+                       create_ticks, batch_create_attempts,
+                       "dir attempts", "dir");
+    output_printf("  created dirs: %lu/%lu; verified present: %lu/%lu; "
+                  "create failures: %lu (last err %ld); "
+                  "verify failures: %lu (Fsfirst %ld, attr 0x%02x); "
+                  "cleanup failures: %lu (child %lu, scratch %lu)",
+                  batch_created_count, DCREATE_BATCH_COUNT,
+                  batch_create_verify.passed, batch_create_verify.checks,
+                  batch_create_failures, batch_create_last_error,
+                  batch_create_verify.failures,
+                  batch_create_verify.last_error,
+                  (unsigned int)batch_create_verify.last_attr,
+                  create_cleanup_total, create_child_cleanup,
+                  create_scratch_cleanup);
+    if (batch_create_verify.have_failure) {
+        output_printf("  batch create verify failed for %s: Fsfirst %ld, "
+                      "attr 0x%02x",
+                      batch_create_verify.first_failure_path,
+                      batch_create_verify.first_failure_error,
+                      (unsigned int)batch_create_verify.first_failure_attr);
+    }
+    fs_report_cleanup_errors(create_child_cleanup, batch_cleanup_last_error,
+                             create_scratch_cleanup, dir_cleanup_last_error,
+                             scratch_dir);
+
+    create_status = create_final_ok ? BENCH_STATUS_PASS : BENCH_STATUS_FAIL;
+    bench_record_rate(ctx, BENCH_SUBSYS_FILESYSTEM,
+                      "Dcreate dirs (batch)",
+                      create_ticks, batch_create_attempts, "dir",
+                      create_status, NULL);
+
+    if (!batch_delete_ran) {
+        output_puts("Ddelete dirs (batch): skipped after batch create failure");
+        bench_record_skip(ctx, BENCH_SUBSYS_FILESYSTEM,
+                          "Ddelete dirs (batch)",
+                          "skipped after batch create failure");
+        return 1;
+    }
+
+    timing_report_rate("Ddelete dirs (batch)",
+                       delete_ticks, batch_delete_attempts,
+                       "dir attempts", "dir");
+    output_printf("  deleted dirs: %lu/%lu; verified absent: %lu/%lu; "
+                  "delete failures: %lu (last err %ld); "
+                  "verify failures: %lu (Fsfirst %ld, attr 0x%02x); "
+                  "cleanup failures: %lu (child %lu, scratch %lu)",
+                  batch_deleted_count, DCREATE_BATCH_COUNT,
+                  batch_delete_verify.passed, batch_delete_verify.checks,
+                  batch_delete_failures, batch_delete_last_error,
+                  batch_delete_verify.failures,
+                  batch_delete_verify.last_error,
+                  (unsigned int)batch_delete_verify.last_attr,
+                  delete_cleanup_total, batch_cleanup_failures,
+                  dir_cleanup_failures);
+    if (batch_delete_verify.have_failure) {
+        output_printf("  batch delete verify failed for %s: Fsfirst %ld, "
+                      "attr 0x%02x",
+                      batch_delete_verify.first_failure_path,
+                      batch_delete_verify.first_failure_error,
+                      (unsigned int)batch_delete_verify.first_failure_attr);
+    }
+    fs_report_cleanup_errors(batch_cleanup_failures, batch_cleanup_last_error,
+                             dir_cleanup_failures, dir_cleanup_last_error,
+                             scratch_dir);
+
+    delete_status = delete_final_ok ? BENCH_STATUS_PASS : BENCH_STATUS_FAIL;
+    bench_record_rate(ctx, BENCH_SUBSYS_FILESYSTEM,
+                      "Ddelete dirs (batch)",
+                      delete_ticks, batch_delete_attempts, "dir",
+                      delete_status, NULL);
     return 1;
 }

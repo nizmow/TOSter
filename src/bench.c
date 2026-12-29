@@ -121,6 +121,13 @@ static const struct bench_case bench_registry[] = {
         "Fsfirst/Fsnext directory enumeration",
         BENCH_FLAG_NEEDS_DISK,
         bench_fs_fsfirst
+    },
+    {
+        "fs.dcreate",
+        BENCH_SUBSYS_FILESYSTEM,
+        "Dcreate/Ddelete directory operations",
+        BENCH_FLAG_NEEDS_DISK,
+        bench_fs_dcreate
     }
 };
 
