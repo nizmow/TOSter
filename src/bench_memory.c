@@ -35,26 +35,46 @@
  */
 #define MAGIC_MCB_SIZE 16UL
 #define MAX_LIVE_BLOCKS 4096UL
+#define MSHRINK_ROUNDS 16UL
+#define MSHRINK_ALLOC_BYTES 2048L
+#define MSHRINK_RETAINED_BYTES 256L
+#define MSHRINK_EXPECTED_CALLS (MSHRINK_ROUNDS * BATCH_SIZE)
 
 static void *batch[BATCH_SIZE];
 static void *random_slots[BATCH_SIZE];
 
-static unsigned long release_batch(unsigned int count)
+/*
+ * Free every still-owned pointer in batch[0..count-1] once and optionally
+ * report the last signed GEMDOS Mfree() error. Successful frees clear their
+ * slot so a retry pass cannot double-free a pointer; failed slots stay
+ * non-NULL because the benchmark still owns that block.
+ */
+static unsigned long release_batch_track(unsigned int count, long *last_error)
 {
     unsigned int i;
     unsigned long failures = 0;
 
     for (i = 0; i < count; ++i) {
         if (batch[i] != NULL) {
-            if (Mfree(batch[i]) == 0) {
+            long result = Mfree(batch[i]);
+
+            if (result == 0) {
                 batch[i] = NULL;
             } else {
                 ++failures;
+                if (last_error != NULL) {
+                    *last_error = result;
+                }
             }
         }
     }
 
     return failures;
+}
+
+static unsigned long release_batch(unsigned int count)
+{
+    return release_batch_track(count, NULL);
 }
 
 int bench_memory_immediate_pairs(struct bench_ctx *ctx)
@@ -975,4 +995,144 @@ int bench_memory_max_live_blocks(struct bench_ctx *ctx)
                        "Max simultaneously live blocks",
                        blocks, "blocks", status, note);
     return cleanup_failures == 0;
+}
+
+int bench_memory_mshrink(struct bench_ctx *ctx)
+{
+    const char *label = "Mshrink (2048 to 256 B)";
+    unsigned long attempts = 0;
+    unsigned long completed = 0;
+    unsigned long verified = 0;
+    unsigned long allocation_failures = 0;
+    unsigned long shrink_failures = 0;
+    unsigned long verification_failures = 0;
+    unsigned long cleanup_failures = 0;
+    unsigned long retry_failures = 0;
+    long shrink_error = 0;
+    uint32_t ticks = 0;
+    unsigned long round;
+    unsigned int i;
+    const char *note = NULL;
+
+    output_puts("Running Mshrink block shrinking...");
+
+    /* Each round owns at most 16 * 2048 bytes (32 KiB). The shared
+     * batch slots start empty and successful frees clear them again. */
+    for (i = 0; i < BATCH_SIZE; ++i) {
+        batch[i] = NULL;
+    }
+
+    for (round = 1; round <= MSHRINK_ROUNDS; ++round) {
+        unsigned int allocated;
+        unsigned int shrunk = 0;
+        long free_error = 0;
+
+        for (allocated = 0; allocated < BATCH_SIZE; ++allocated) {
+            long address = Malloc(MSHRINK_ALLOC_BYTES);
+            volatile uint8_t *bytes;
+
+            if (address <= 0) {
+                ++allocation_failures;
+                note = "allocation failed";
+                output_printf("  allocation failed at round %lu block %u: %ld",
+                              round, allocated, address);
+                break;
+            }
+            batch[allocated] = (void *)address;
+
+            /* Give each block distinct markers at both ends of the part
+             * we keep. Volatile forces a fresh read after the GEMDOS call. */
+            bytes = batch[allocated];
+            bytes[0] = (uint8_t)(0x30U + allocated);
+            bytes[MSHRINK_RETAINED_BYTES - 1] = (uint8_t)(0xc0U + allocated);
+        }
+
+        /* Only time full batches. MiNTLib supplies the reserved zero word
+         * for GEMDOS. The size is what we keep, not the amount to release. */
+        if (allocated == BATCH_SIZE) {
+            uint32_t start = timing_read_hz_200();
+
+            while (shrunk < BATCH_SIZE) {
+                ++attempts;
+                shrink_error = Mshrink(batch[shrunk], MSHRINK_RETAINED_BYTES);
+                if (shrink_error != 0) {
+                    break;
+                }
+                ++shrunk;
+            }
+            ticks += timing_elapsed_ticks(start, timing_read_hz_200());
+            completed += shrunk;
+
+            if (shrink_error != 0) {
+                ++shrink_failures;
+                note = "Mshrink failed";
+                output_printf("  Mshrink failed at round %lu block %u: "
+                              "returned %ld", round, shrunk, shrink_error);
+            }
+        }
+
+        /* Even after a failed call, check every earlier success. Bytes
+         * from offset 256 onward may already belong to another allocation. */
+        for (i = 0; i < shrunk; ++i) {
+            const volatile uint8_t *bytes = batch[i];
+            unsigned int first = bytes[0];
+            unsigned int last = bytes[MSHRINK_RETAINED_BYTES - 1];
+
+            if (first == 0x30U + i && last == 0xc0U + i) {
+                ++verified;
+            } else {
+                ++verification_failures;
+                note = "prefix verification failed";
+                output_printf("  prefix verification failed at round %lu "
+                              "block %u: first 0x%02x (expected 0x%02x), "
+                              "last 0x%02x (expected 0x%02x)",
+                              round, i, first, 0x30U + i, last, 0xc0U + i);
+            }
+        }
+
+        /* A failed shrink leaves the original block ours to free. Retry
+         * only the slots still occupied after the first cleanup pass. */
+        cleanup_failures = release_batch_track(allocated, &free_error);
+        if (cleanup_failures != 0) {
+            note = "cleanup failed";
+            output_printf("  cleanup Mfree failed for %lu block(s): last err %ld",
+                          cleanup_failures, free_error);
+            retry_failures = release_batch_track(allocated, &free_error);
+            if (retry_failures != 0) {
+                output_printf("  cleanup Mfree retry failed for %lu block(s): "
+                              "last err %ld", retry_failures, free_error);
+            }
+        }
+        if (note != NULL) {
+            break;
+        }
+    }
+
+    if (attempts != 0) {
+        timing_report_rate(label, ticks, attempts, "call attempts", "call");
+    }
+    output_printf("  completed shrinks: %lu/%lu; verified prefixes: %lu/%lu; "
+                  "allocation failures: %lu; shrink failures: %lu (last err %ld); "
+                  "verification failures: %lu; cleanup failures: %lu; "
+                  "retry failures: %lu",
+                  completed, MSHRINK_EXPECTED_CALLS, verified,
+                  MSHRINK_EXPECTED_CALLS, allocation_failures, shrink_failures,
+                  shrink_error, verification_failures, cleanup_failures,
+                  retry_failures);
+
+    if (attempts == 0) {
+        bench_record_fail(ctx, BENCH_SUBSYS_MEMORY, label, note);
+    } else {
+        enum bench_status status =
+            (note == NULL && attempts == MSHRINK_EXPECTED_CALLS &&
+             completed == attempts && verified == completed)
+            ? BENCH_STATUS_PASS : BENCH_STATUS_FAIL;
+
+        bench_record_rate(ctx, BENCH_SUBSYS_MEMORY, label, ticks, attempts,
+                          "call", status, note);
+    }
+
+    /* A recovered cleanup error fails this row. Only a leaked block
+     * makes later memory measurements unsafe. */
+    return retry_failures == 0;
 }
