@@ -49,6 +49,8 @@ required=(
     'Largest free block before holes:'
     'Maximum simultaneously allocated minimum-size blocks:'
     'Mfree failures while releasing blocks: 0; retry failures: 0'
+    'Mshrink (2048 to 256 B):'
+    'completed shrinks:'
     'Fopen/Fclose read-only pairs:'
     'Fcreate/Fdelete small files (cycle):'
     'Fcreate small files (batch):'
@@ -77,6 +79,14 @@ done
 
 if ! grep -Eq '^Maximum simultaneously allocated minimum-size blocks: [1-9][0-9]*[[:space:]]*$' "$log"; then
     fail 'Maximum-live-block test did not allocate any blocks'
+fi
+require_one_line '^Mshrink \(2048 to 256 B\):' 'Mshrink timing line'
+if ! grep -Eq '^Mshrink \(2048 to 256 B\): [0-9]+ ticks \([0-9]+ ms\), 256 call attempts, about [0-9]+ us/call[[:space:]]*$' "$log"; then
+    fail 'Mshrink (2048 to 256 B) did not complete 256 call attempts'
+fi
+require_one_line '^[[:space:]]+completed shrinks:' 'Mshrink detail line'
+if ! grep -Eq '^  completed shrinks: 256/256; verified prefixes: 256/256; allocation failures: 0; shrink failures: 0 \(last err 0\); verification failures: 0; cleanup failures: 0; retry failures: 0[[:space:]]*$' "$log"; then
+    fail 'Mshrink detail line did not confirm 256 shrinks, 256 verified prefixes, and no failures'
 fi
 if ! grep -Eq '^Fragmented heap \(8 holes\): .*, 2048 pair attempts' "$log"; then
     fail '8-hole fragmentation probes did not complete'
@@ -168,11 +178,11 @@ if ! grep -Eq '^[[:space:]]+deleted dirs: 64/64; verified absent: 64/64; delete 
     fail 'Ddelete batch detail did not confirm 64 deleted and verified-absent directories'
 fi
 
-if ! grep -Eq '^Run:[[:space:]]+13/13 cases \| 34 passed, 0 skipped, 0 failed[[:space:]]*$' "$log"; then
-    fail 'Summary report does not confirm 13/13 cases with 34 passed, 0 skipped, and 0 failed'
+if ! grep -Eq '^Run:[[:space:]]+14/14 cases \| 35 passed, 0 skipped, 0 failed[[:space:]]*$' "$log"; then
+    fail 'Summary report does not confirm 14/14 cases with 35 passed, 0 skipped, and 0 failed'
 fi
 
-if grep -Eq 'setup stopped|setup Dcreate|setup path formatting failed|setup Fcreate|setup Fwrite|setup Fclose|Dcreate/Ddelete dirs: skipped|skipped probes|skipped queries|skipped fragmented queries|skipped after cycle failure|skipped after batch create failure|skipped after small write failure|skipped after small I/O failure|skipped after large write failure|verify failed for|child directory cleanup failures: [1-9][0-9]*|scratch directory cleanup Ddelete.* failed: [1-9][0-9]*|query failed|Stopping remaining tests|Warning: run stopped early|Warning: result table full|allocation failures: [1-9][0-9]*|query failures: [1-9][0-9]*|open failures: [1-9][0-9]*|create failures: [1-9][0-9]*|read failures: [1-9][0-9]*|write failures: [1-9][0-9]*|seek failures: [1-9][0-9]*|verify failures: [1-9][0-9]*|search failures: [1-9][0-9]*|count failures: [1-9][0-9]*|close failures: [1-9][0-9]*|delete failures: [1-9][0-9]*|Mfree failures: [1-9][0-9]*|Mfree failures while releasing blocks: [1-9][0-9]*|timed Mfree failures: [1-9][0-9]*|cleanup failures: [1-9][0-9]*|retry failures: [1-9][0-9]*|hole-free failures: [1-9][0-9]*' "$log"; then
+if grep -Eq 'setup stopped|setup Dcreate|setup path formatting failed|setup Fcreate|setup Fwrite|setup Fclose|Dcreate/Ddelete dirs: skipped|skipped probes|skipped queries|skipped fragmented queries|skipped after cycle failure|skipped after batch create failure|skipped after small write failure|skipped after small I/O failure|skipped after large write failure|verify failed for|child directory cleanup failures: [1-9][0-9]*|scratch directory cleanup Ddelete.* failed: [1-9][0-9]*|query failed|allocation failed at|Mshrink failed at|prefix verification failed|cleanup Mfree (retry )?failed|Stopping remaining tests|Warning: run stopped early|Warning: result table full|allocation failures: [1-9][0-9]*|query failures: [1-9][0-9]*|open failures: [1-9][0-9]*|create failures: [1-9][0-9]*|read failures: [1-9][0-9]*|write failures: [1-9][0-9]*|seek failures: [1-9][0-9]*|verify failures: [1-9][0-9]*|search failures: [1-9][0-9]*|count failures: [1-9][0-9]*|close failures: [1-9][0-9]*|delete failures: [1-9][0-9]*|shrink failures: [1-9][0-9]*|verification failures: [1-9][0-9]*|Mfree failures: [1-9][0-9]*|Mfree failures while releasing blocks: [1-9][0-9]*|timed Mfree failures: [1-9][0-9]*|cleanup failures: [1-9][0-9]*|retry failures: [1-9][0-9]*|hole-free failures: [1-9][0-9]*' "$log"; then
     fail 'Benchmark log reports an allocation, query, verification, or cleanup failure'
 fi
 

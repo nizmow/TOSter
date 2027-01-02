@@ -68,6 +68,32 @@ or the test reaches its cap of 4,096 blocks. Reaching the cap means **at least
 4,096**, not an exact maximum. TOS needs a bookkeeping entry for each block,
 so a program can run out of entries even when it still has RAM available.
 
+### `mem.mshrink` — Block shrinking (`Mshrink`)
+
+Each of 16 rounds allocates sixteen 2,048-byte blocks with `Malloc` (32 KiB
+of live payload). TOSter writes distinct markers at offsets 0 and 255 in
+each block, then calls `Mshrink(ptr, 256L)` once per block. The MiNTLib
+binding supplies the reserved zero word for GEMDOS function `0x4A`. The
+size specifies how many bytes to keep. The test only shrinks blocks it owns
+and makes no assumptions about their physical layout.
+
+One timer interval covers each full batch of 16 calls, including return
+checks and loop bookkeeping. TOSter sums the ticks across rounds and divides
+by the number of attempts. One additional 5 ms tick changes the full-run
+average by about 19.5 us/call. Each interval is quantized separately, so a
+zero total means no interval crossed a tick boundary.
+
+Allocation, marker writes, verification, logging and freeing happen outside
+the timed intervals. A partial allocation skips timing for that round. The
+first nonzero `Mshrink` return counts as an attempt and stops the timed loop.
+TOSter checks both markers for every successful shrink, including earlier
+successes in a partial batch. It never reads the released tail.
+
+TOSter frees every allocated block and retries failed frees once. Any failure
+ends the case and fails its result, even if a retry succeeds. A failed retry
+also stops the suite. Passing requires 256 attempts, 256 successful shrinks,
+256 verified prefixes and zero failures.
+
 ## GEMDOS filesystem
 
 ### `fs.fopen` — File open and close overhead

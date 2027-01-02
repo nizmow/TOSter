@@ -13,7 +13,7 @@ API references, source notes, and compatibility caveats are collected in
 | --- | --- | --- | --- |
 | ☑ | GEMDOS memory | `Malloc`, `Mfree` | Allocation and freeing latency |
 | ☐ | GEMDOS memory | `Mxalloc` | ST-RAM versus TT-RAM allocation |
-| ☐ | GEMDOS memory | `Mshrink` | Block resizing |
+| ☑ | GEMDOS memory | `Malloc`, `Mshrink`, `Mfree` | Block shrinking |
 | ☑ | GEMDOS memory | `Malloc(-1)` | Largest free block query time |
 | ☑ | GEMDOS memory | `Malloc`, `Mfree` | Allocation under fragmentation |
 | ☑ | GEMDOS memory | `Malloc`, `Mfree`, `Malloc(-1)` | Largest free block after fragmentation |

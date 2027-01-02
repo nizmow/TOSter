@@ -88,6 +88,13 @@ static const struct bench_case bench_registry[] = {
         bench_memory_max_live_blocks
     },
     {
+        "mem.mshrink",
+        BENCH_SUBSYS_MEMORY,
+        "Malloc/Mshrink/Mfree block shrinking",
+        BENCH_FLAG_NONE,
+        bench_memory_mshrink
+    },
+    {
         "fs.fopen",
         BENCH_SUBSYS_FILESYSTEM,
         "Fopen/Fclose read-only pairs",

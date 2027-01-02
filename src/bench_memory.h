@@ -10,5 +10,6 @@ int bench_memory_fragmented_heap(struct bench_ctx *ctx);
 int bench_memory_malloc_query(struct bench_ctx *ctx);
 int bench_memory_largest_after_fragmentation(struct bench_ctx *ctx);
 int bench_memory_max_live_blocks(struct bench_ctx *ctx);
+int bench_memory_mshrink(struct bench_ctx *ctx);
 
 #endif

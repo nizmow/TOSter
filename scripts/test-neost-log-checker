@@ -28,6 +28,8 @@ Malloc(-1) query (6 holes): 1 ticks, 4096 call attempts
 Largest free block before holes: 100 bytes
 Maximum simultaneously allocated minimum-size blocks: 1
 Mfree failures while releasing blocks: 0; retry failures: 0
+Mshrink (2048 to 256 B): 10 ticks (50 ms), 256 call attempts, about 195 us/call
+  completed shrinks: 256/256; verified prefixes: 256/256; allocation failures: 0; shrink failures: 0 (last err 0); verification failures: 0; cleanup failures: 0; retry failures: 0
 Fopen/Fclose read-only pairs: 10 ticks, 512 pair attempts
 Fcreate/Fdelete small files (cycle): 10 ticks, 64 cycle attempts
 Fcreate small files (batch): 10 ticks, 64 file attempts
@@ -52,7 +54,7 @@ Ddelete dirs (batch): 10 ticks (50 ms), 64 dir attempts, about 781 us/dir
   deleted dirs: 64/64; verified absent: 64/64; delete failures: 0 (last err 0); verify failures: 0 (Fsfirst 0, attr 0x00); cleanup failures: 0 (child 0, scratch 0)
 Heap restored to starting largest block: yes
 TOSter Benchmark Report
-Run:    13/13 cases | 34 passed, 0 skipped, 0 failed
+Run:    14/14 cases | 35 passed, 0 skipped, 0 failed
 Returning to desktop.
 LOG
 
@@ -115,7 +117,12 @@ for failure in \
     'cleanup failures: 1' \
     'retry failures: 1' \
     'hole-free failures: 1' \
-    'Mfree failures while releasing blocks: 1; retry failures: 0'; do
+    'Mfree failures while releasing blocks: 1; retry failures: 0' \
+    '  allocation failed at round 1 block 0: -39' \
+    '  Mshrink failed at round 1 block 0: returned -39' \
+    '  prefix verification failed at round 1 block 0: first 0x30 (expected 0x30), last 0xff (expected 0xc0)' \
+    '  cleanup Mfree failed for 1 block(s): last err -39' \
+    '  cleanup Mfree retry failed for 1 block(s): last err -39'; do
     cp "$good" "$tmpdir/invalid.log"
     printf '%s\n' "$failure" >> "$tmpdir/invalid.log"
     expect_rejected "$failure" "$tmpdir/invalid.log"
@@ -145,9 +152,9 @@ awk '/^Run:/ { sub(/0 failed/, "1 failed") } { print }' \
     "$good" > "$tmpdir/failed-report-summary.log"
 expect_rejected 'report summary with failed row' "$tmpdir/failed-report-summary.log"
 
-awk '/^Run:/ { sub(/34 passed/, "33 passed") } { print }' \
+awk '/^Run:/ { sub(/35 passed/, "34 passed") } { print }' \
     "$good" > "$tmpdir/short-report-summary.log"
-expect_rejected 'short report summary (33 passed instead of 34)' "$tmpdir/short-report-summary.log"
+expect_rejected 'short report summary (34 passed instead of 35)' "$tmpdir/short-report-summary.log"
 
 grep -v '^Fopen/Fclose read-only pairs:' "$good" > "$tmpdir/missing-fopen.log"
 expect_rejected 'missing Fopen/Fclose output' "$tmpdir/missing-fopen.log"
@@ -313,4 +320,54 @@ cp "$good" "$tmpdir/duplicate-dcreate-detail.log"
 printf '%s\n' '  created dirs: 63/64; verified present: 63/64; create failures: 1 (last err -36); verify failures: 0 (Fsfirst 0, attr 0x00); cleanup failures: 0 (child 0, scratch 0)' >> "$tmpdir/duplicate-dcreate-detail.log"
 expect_rejected 'contradictory duplicate Dcreate detail line' "$tmpdir/duplicate-dcreate-detail.log"
 
-printf 'Benchmark log validator accepts CRLF logs and rejects setup/query/early-stop, zero-block, wrong-count, verification, duplicate-line, report-failure, short-report, and missing-output cases.\n'
+grep -v '^Mshrink (2048 to 256 B):' "$good" > "$tmpdir/missing-mshrink-timing.log"
+expect_rejected 'missing Mshrink timing line' "$tmpdir/missing-mshrink-timing.log"
+
+grep -v '^  completed shrinks:' "$good" > "$tmpdir/missing-mshrink-detail.log"
+expect_rejected 'missing Mshrink detail line' "$tmpdir/missing-mshrink-detail.log"
+
+awk '/^Mshrink \(2048 to 256 B\):/ { sub(/256 call attempts/, "255 call attempts") } { print }' \
+    "$good" > "$tmpdir/partial-mshrink-attempts.log"
+expect_rejected 'partial Mshrink call attempt count (255)' "$tmpdir/partial-mshrink-attempts.log"
+
+awk '/^Mshrink \(2048 to 256 B\):/ { sub(/256 call attempts/, "-256 call attempts") } { print }' \
+    "$good" > "$tmpdir/negative-mshrink-attempts.log"
+expect_rejected 'negative Mshrink call attempt count (-256)' "$tmpdir/negative-mshrink-attempts.log"
+
+awk '/^Mshrink \(2048 to 256 B\):/ { sub(/256 call attempts/, "1 call attempts, 256 call attempts") } { print }' \
+    "$good" > "$tmpdir/spoofed-mshrink-attempts.log"
+expect_rejected 'wrong Mshrink attempt count followed by expected count' "$tmpdir/spoofed-mshrink-attempts.log"
+
+awk '/^  completed shrinks:/ { sub(/completed shrinks: 256\/256/, "completed shrinks: 255/256") } { print }' \
+    "$good" > "$tmpdir/partial-mshrink-shrinks.log"
+expect_rejected 'partial Mshrink completed shrinks (255/256)' "$tmpdir/partial-mshrink-shrinks.log"
+
+awk '/^  completed shrinks:/ { sub(/verified prefixes: 256\/256/, "verified prefixes: 255/256") } { print }' \
+    "$good" > "$tmpdir/partial-mshrink-verified.log"
+expect_rejected 'partial Mshrink verified prefixes (255/256)' "$tmpdir/partial-mshrink-verified.log"
+
+awk '/^  completed shrinks:/ { sub(/shrink failures: 0/, "shrink failures: 1") } { print }' \
+    "$good" > "$tmpdir/failed-mshrink-shrink.log"
+expect_rejected 'nonzero Mshrink shrink failure count' "$tmpdir/failed-mshrink-shrink.log"
+
+awk '/^  completed shrinks:/ { sub(/verification failures: 0/, "verification failures: 1") } { print }' \
+    "$good" > "$tmpdir/failed-mshrink-verification.log"
+expect_rejected 'nonzero Mshrink verification failure count' "$tmpdir/failed-mshrink-verification.log"
+
+awk '/^  completed shrinks:/ { sub(/cleanup failures: 0/, "cleanup failures: 1") } { print }' \
+    "$good" > "$tmpdir/failed-mshrink-cleanup.log"
+expect_rejected 'nonzero Mshrink cleanup failure count' "$tmpdir/failed-mshrink-cleanup.log"
+
+awk '/^  completed shrinks:/ { sub(/retry failures: 0/, "retry failures: 1") } { print }' \
+    "$good" > "$tmpdir/failed-mshrink-retry.log"
+expect_rejected 'nonzero Mshrink retry failure count' "$tmpdir/failed-mshrink-retry.log"
+
+cp "$good" "$tmpdir/duplicate-mshrink-timing.log"
+printf '%s\n' 'Mshrink (2048 to 256 B): 1 ticks (5 ms), 256 call attempts, about 19 us/call' >> "$tmpdir/duplicate-mshrink-timing.log"
+expect_rejected 'contradictory duplicate Mshrink timing line' "$tmpdir/duplicate-mshrink-timing.log"
+
+cp "$good" "$tmpdir/duplicate-mshrink-detail.log"
+printf '%s\n' '  completed shrinks: 255/256; verified prefixes: 255/256; allocation failures: 1; shrink failures: 0 (last err 0); verification failures: 0; cleanup failures: 0; retry failures: 0' >> "$tmpdir/duplicate-mshrink-detail.log"
+expect_rejected 'contradictory duplicate Mshrink detail line' "$tmpdir/duplicate-mshrink-detail.log"
+
+printf 'Benchmark log validator accepts CRLF logs and rejects Mshrink partial/duplicate/missing, validation/cleanup failure, setup/query/early-stop, zero-block, wrong-count, verification, duplicate-line, report-failure, short-report, and missing-output cases.\n'
